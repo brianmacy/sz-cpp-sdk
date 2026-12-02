@@ -82,11 +82,15 @@ public:
     }
 };
 
-// Mirrors C# TestNewDefaultBuilder.
+// Mirrors C# TestNewDefaultBuilder. v5 (ruling R93): Build opens the session,
+// and the default settings name no repository, so they fail Build.
 TEST_F(SzCoreEnvironmentTest, TestNewDefaultBuilder) {
-    auto env = SzCoreEnvironment::NewBuilder().Build();
+    EXPECT_THROW(static_cast<void>(SzCoreEnvironment::NewBuilder().Build()),
+                 senzing::sdk::SzException);
+    EXPECT_EQ(SzCoreEnvironment::GetActiveInstance(), nullptr);
+    auto env = SzCoreEnvironment::NewBuilder().Settings(GetRepoSettings()).Build();
     EXPECT_EQ(env->GetInstanceName(), SzCoreEnvironment::kDefaultInstanceName);
-    EXPECT_EQ(env->GetSettings(), SzCoreEnvironment::kDefaultSettings);
+    EXPECT_EQ(env->GetSettings(), GetRepoSettings());
     EXPECT_FALSE(env->IsVerboseLogging());
     EXPECT_FALSE(env->GetConfigID().has_value());
     env->Destroy();
@@ -122,11 +126,11 @@ TEST_F(SzCoreEnvironmentTest, TestNewCustomBuilder) {
 
 // Mirrors C# TestSingletonViolation: a second active environment throws.
 TEST_F(SzCoreEnvironmentTest, TestSingletonViolation) {
-    auto env1 = SzCoreEnvironment::NewBuilder().Build();
+    auto env1 = SzCoreEnvironment::NewBuilder().Settings(GetRepoSettings()).Build();
     EXPECT_THROW(
         {
             auto env2 = SzCoreEnvironment::NewBuilder()
-                            .Settings(SzCoreEnvironment::kDefaultSettings)
+                            .Settings(GetRepoSettings())
                             .Build();
         },
         std::logic_error);
@@ -135,20 +139,20 @@ TEST_F(SzCoreEnvironmentTest, TestSingletonViolation) {
 
 // Mirrors C# TestSingletonAdherence: sequential build/destroy is permitted.
 TEST_F(SzCoreEnvironmentTest, TestSingletonAdherence) {
-    auto env1 = SzCoreEnvironment::NewBuilder().InstanceName("Instance 1").Build();
+    auto env1 = SzCoreEnvironment::NewBuilder().InstanceName("Instance 1").Settings(GetRepoSettings()).Build();
     env1->Destroy();
-    auto env2 = SzCoreEnvironment::NewBuilder().InstanceName("Instance 2").Build();
+    auto env2 = SzCoreEnvironment::NewBuilder().InstanceName("Instance 2").Settings(GetRepoSettings()).Build();
     env2->Destroy();
 }
 
 // Mirrors C# TestGetActiveInstance.
 TEST_F(SzCoreEnvironmentTest, TestGetActiveInstance) {
-    auto env1 = SzCoreEnvironment::NewBuilder().InstanceName("Instance 1").Build();
+    auto env1 = SzCoreEnvironment::NewBuilder().InstanceName("Instance 1").Settings(GetRepoSettings()).Build();
     EXPECT_EQ(SzCoreEnvironment::GetActiveInstance(), env1.get());
     env1->Destroy();
     EXPECT_EQ(SzCoreEnvironment::GetActiveInstance(), nullptr);
 
-    auto env2 = SzCoreEnvironment::NewBuilder().InstanceName("Instance 2").Build();
+    auto env2 = SzCoreEnvironment::NewBuilder().InstanceName("Instance 2").Settings(GetRepoSettings()).Build();
     EXPECT_EQ(SzCoreEnvironment::GetActiveInstance(), env2.get());
     env2->Destroy();
     EXPECT_EQ(SzCoreEnvironment::GetActiveInstance(), nullptr);
@@ -156,14 +160,14 @@ TEST_F(SzCoreEnvironmentTest, TestGetActiveInstance) {
 
 // Mirrors C# TestDestroy (using EnsureActive as the liveness probe).
 TEST_F(SzCoreEnvironmentTest, TestDestroy) {
-    auto env1 = SzCoreEnvironment::NewBuilder().InstanceName("Instance 1").Build();
+    auto env1 = SzCoreEnvironment::NewBuilder().InstanceName("Instance 1").Settings(GetRepoSettings()).Build();
     EXPECT_NO_THROW(env1->EnsureActive());
     EXPECT_FALSE(env1->IsDestroyed());
     env1->Destroy();
     EXPECT_TRUE(env1->IsDestroyed());
     EXPECT_THROW(env1->EnsureActive(), SzEnvironmentDestroyedException);
 
-    auto env2 = SzCoreEnvironment::NewBuilder().InstanceName("Instance 2").Build();
+    auto env2 = SzCoreEnvironment::NewBuilder().InstanceName("Instance 2").Settings(GetRepoSettings()).Build();
     EXPECT_NO_THROW(env2->EnsureActive());
     env2->Destroy();
     EXPECT_THROW(env2->EnsureActive(), SzEnvironmentDestroyedException);
@@ -212,7 +216,7 @@ TEST_F(SzCoreEnvironmentTest, TestGetProduct) {
 // Mirrors C# TestGetInstanceName (blank/whitespace -> default).
 TEST_F(SzCoreEnvironmentTest, TestGetInstanceName) {
     for (const std::string name : {"Foo", "Bar", "Phoo", "", "   ", "\t\t"}) {
-        auto env = SzCoreEnvironment::NewBuilder().InstanceName(name).Build();
+        auto env = SzCoreEnvironment::NewBuilder().InstanceName(name).Settings(GetRepoSettings()).Build();
         const bool blank =
             name.find_first_not_of(" \t\n\r\f\v") == std::string::npos;
         const std::string expected =
@@ -224,15 +228,19 @@ TEST_F(SzCoreEnvironmentTest, TestGetInstanceName) {
 
 // Mirrors C# TestGetConfigID.
 TEST_F(SzCoreEnvironmentTest, TestGetConfigID) {
-    // pinned config IDs
-    for (const int64_t configID : {10L, 12L}) {
-        auto env = SzCoreEnvironment::NewBuilder().ConfigID(configID).Build();
+    // pinned config IDs: Build opens the session on them, so they must be
+    // registered configs (v5, ruling R93)
+    for (const int64_t configID : {s_configID1, s_configID2}) {
+        auto env = SzCoreEnvironment::NewBuilder()
+                       .Settings(GetRepoSettings())
+                       .ConfigID(configID)
+                       .Build();
         ASSERT_TRUE(env->GetConfigID().has_value());
         EXPECT_EQ(*env->GetConfigID(), configID);
         env->Destroy();
     }
     // unpinned -> nullopt
-    auto env = SzCoreEnvironment::NewBuilder().Build();
+    auto env = SzCoreEnvironment::NewBuilder().Settings(GetRepoSettings()).Build();
     EXPECT_FALSE(env->GetConfigID().has_value());
     env->Destroy();
 }
@@ -243,11 +251,19 @@ TEST_F(SzCoreEnvironmentTest, TestGetSettings) {
     const std::vector<std::string> settingsCases = {
         SzCoreEnvironment::kDefaultSettings, repo, "", "    ", "\t\t"};
     for (const std::string& settings : settingsCases) {
-        auto env = SzCoreEnvironment::NewBuilder().Settings(settings).Build();
         const bool blank =
             settings.find_first_not_of(" \t\n\r\f\v") == std::string::npos;
         const std::string expected =
             blank ? SzCoreEnvironment::kDefaultSettings : settings;
+        if (expected == SzCoreEnvironment::kDefaultSettings) {
+            // v5 (ruling R93): Build opens the session, and the default
+            // settings name no repository
+            EXPECT_THROW(static_cast<void>(
+                             SzCoreEnvironment::NewBuilder().Settings(settings).Build()),
+                         senzing::sdk::SzException);
+            continue;
+        }
+        auto env = SzCoreEnvironment::NewBuilder().Settings(settings).Build();
         EXPECT_EQ(env->GetSettings(), expected);
         env->Destroy();
     }
@@ -256,7 +272,10 @@ TEST_F(SzCoreEnvironmentTest, TestGetSettings) {
 // Mirrors C# TestIsVerboseLogging.
 TEST_F(SzCoreEnvironmentTest, TestIsVerboseLogging) {
     for (const bool verbose : {true, false}) {
-        auto env = SzCoreEnvironment::NewBuilder().VerboseLogging(verbose).Build();
+        auto env = SzCoreEnvironment::NewBuilder()
+                       .Settings(GetRepoSettings())
+                       .VerboseLogging(verbose)
+                       .Build();
         EXPECT_EQ(env->IsVerboseLogging(), verbose);
         env->Destroy();
     }

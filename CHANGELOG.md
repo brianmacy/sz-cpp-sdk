@@ -11,6 +11,20 @@ own `version-build` packaging scheme).
 
 ## [Unreleased]
 
+### Changed
+
+- The native layer runs on the Senzing v5 session-handle C API: an
+  `SzCoreEnvironment` holds one native environment and one session, every
+  engine, config-manager and diagnostic call runs on that session, and
+  `Destroy()` closes the session, then destroys the environment.
+  `PurgeRepository()` passes the repository's `repositoryId`.
+- `Build()` initializes the native environment and opens the session, so a
+  misconfiguration fails `Build()` rather than the first call.
+- `Destroy()` throws `SzException` when the native environment cannot be
+  destroyed (SENZ9832: a call was still in flight at the deadline). The
+  environment then stays pending -- not `IsDestroyed()`, refusing use, still the
+  active instance -- until `Destroy()` is called again.
+
 ## [4.3.0-2] - 2026-08-28
 
 ### Added

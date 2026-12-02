@@ -97,15 +97,16 @@ public:
     /// cleanly instead of using a torn-down native module.
     void EnsureActive();
 
-    /// The handle of this environment's ONE session (v5 session-handle C API):
-    /// on first use, initializes the native environment (SzEnvironment_init,
-    /// on the runtime groups of the settings) and opens the session
-    /// (SzSession_open / SzSession_openWithConfigID, on the session groups).
-    /// Throws SzEnvironmentDestroyedException after Destroy.
+    /// The handle of this environment's ONE session (v5 session-handle C API).
+    /// Build initializes the native environment (SzEnvironment_init, on the
+    /// runtime groups of the settings) and opens the session
+    /// (SzSession_open / SzSession_openWithConfigID, on the session groups),
+    /// so a misconfiguration fails Build (ruling R93). Throws
+    /// SzEnvironmentDestroyedException after Destroy.
     std::uint64_t SessionHandle();
 
-    /// Initializes the native environment (not the session) on first use: the
-    /// process-level config and product calls need only the environment.
+    /// Throws SzEnvironmentDestroyedException after Destroy: the process-level
+    /// config and product calls need only the environment Build initialized.
     void EnsureEnvironment();
 
 private:
@@ -113,8 +114,15 @@ private:
                       bool verboseLogging, std::optional<int64_t> configID);
 
     /// Throws SzEnvironmentDestroyedException if this environment has been
-    /// destroyed. Caller must hold monitor_.
+    /// destroyed, or its teardown is pending. Caller must hold monitor_.
     void EnsureActiveLocked() const;
+
+    /// The first part of Destroy: tears down the subsystems and closes the
+    /// session, and marks the teardown pending. Caller holds monitor_.
+    void TearDownLocked();
+
+    /// Frees the per-process singleton slot if this instance holds it.
+    void ReleaseActiveInstance() noexcept;
 
     /// Lazily creates and caches the engine. Caller must hold monitor_ and have
     /// called EnsureActive(). Mirrors C# GetEngine's lazy init: the SzCoreEngine
@@ -138,6 +146,10 @@ private:
 
     mutable std::mutex monitor_;
     bool destroyed_{false};
+    /// True once Destroy tore down the subsystems and the session, until the
+    /// native environment destroy succeeds: a failed one (SENZ9832) leaves
+    /// the instance pending, refusing use, for Destroy to be called again.
+    bool teardownPending_{false};
 
     /// The two tiers of settings_ (Szinternal_splitSettings), set with the
     /// environment.

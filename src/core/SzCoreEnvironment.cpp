@@ -2,6 +2,7 @@
 #include "senzing/sdk/core/SzCoreEnvironment.hpp"
 
 #include <cstddef>
+#include <cstdio>
 #include <stdexcept>
 #include <utility>
 
@@ -28,7 +29,9 @@ std::string TierOf(const std::string& doc, const std::string& key,
     const std::string needle = "\"" + key + "\":{";
     const std::size_t at = doc.find(needle, from);
     if (at == std::string::npos) {
-        return "{}";
+        // Szinternal_splitSettings always returns both tiers: a missing one is a
+        // malformed document, never a reason to run on empty settings.
+        throw std::logic_error("Szinternal_splitSettings returned no \"" + key + "\" tier");
     }
     const std::size_t start = at + needle.size() - 1;
     int depth = 0;
@@ -123,16 +126,57 @@ SzCoreEnvironment::SzCoreEnvironment(std::string instanceName,
       configID_(configID) {
     // Enforce the per-process singleton: a second active environment is a misuse
     // error (mirrors C#'s InvalidOperationException -> our std::logic_error).
-    std::lock_guard<std::mutex> guard(s_classMutex_);
-    if (s_activeInstance_ != nullptr) {
-        throw std::logic_error(
-            "Only one active SzEnvironment is permitted per process; the "
-            "existing instance must be destroyed first.");
+    {
+        std::lock_guard<std::mutex> guard(s_classMutex_);
+        if (s_activeInstance_ != nullptr) {
+            throw std::logic_error(
+                "Only one active SzEnvironment is permitted per process; the "
+                "existing instance must be destroyed first.");
+        }
+        s_activeInstance_ = this;
     }
-    s_activeInstance_ = this;
+    // Open the native environment and the session now (ruling R93), so a
+    // misconfiguration fails Build rather than the first call. On a failure
+    // nothing is left behind: the session and environment this constructor
+    // opened are ended and the singleton slot is released.
+    try {
+        std::lock_guard<std::mutex> guard(monitor_);
+        EnsureSessionLocked();
+    } catch (...) {
+        // The open failure is the one thrown. Nothing else holds the session or
+        // the environment yet, so no call can be in flight to fail their end;
+        // the environment destroy closes the session if its close fails.
+        if (session_ != 0) {
+            static_cast<void>(SzSession_close(session_));
+            session_ = 0;
+        }
+        if (environmentInitialized_) {
+            static_cast<void>(SzEnvironment_destroy());
+            environmentInitialized_ = false;
+        }
+        SzEnvironment_clearLastException();
+        ReleaseActiveInstance(); // no object is left to hold it
+        throw;
+    }
 }
 
-SzCoreEnvironment::~SzCoreEnvironment() { Destroy(); }
+SzCoreEnvironment::~SzCoreEnvironment() {
+    // A destructor cannot throw: a failed native teardown is reported on
+    // stderr, and Destroy() must be called (and retried) to handle it.
+    try {
+        Destroy();
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "SzCoreEnvironment: destroy failed: %s\n", e.what());
+        ReleaseActiveInstance();
+    }
+}
+
+void SzCoreEnvironment::ReleaseActiveInstance() noexcept {
+    std::lock_guard<std::mutex> classGuard(s_classMutex_);
+    if (s_activeInstance_ == this) {
+        s_activeInstance_ = nullptr;
+    }
+}
 
 // ---- Internal accessors ----
 
@@ -153,7 +197,7 @@ std::optional<int64_t> SzCoreEnvironment::GetConfigID() const noexcept {
 }
 
 void SzCoreEnvironment::EnsureActiveLocked() const {
-    if (destroyed_) {
+    if (destroyed_ || teardownPending_) {
         throw SzEnvironmentDestroyedException(
             "The Senzing environment has already been destroyed.");
     }
@@ -320,6 +364,26 @@ void SzCoreEnvironment::Destroy() {
     if (destroyed_) {
         return;
     }
+    if (!teardownPending_) {
+        TearDownLocked();
+    }
+    // End the environment this instance initialized. A failure (SENZ9832: a
+    // call was still in flight at the deadline) is thrown, and the instance
+    // stays pending: not destroyed, refusing use, holding the singleton slot,
+    // so that Destroy() can be called again to finish.
+    if (environmentInitialized_) {
+        CheckReturnCode(SzEnvironment_destroy());
+        environmentInitialized_ = false;
+    }
+    destroyed_ = true;
+    teardownPending_ = false;
+
+    // Release the per-process singleton slot so a new environment may be built.
+    ReleaseActiveInstance();
+}
+
+void SzCoreEnvironment::TearDownLocked() {
+    teardownPending_ = true;
     // Tear down the native modules exactly once, but DO NOT reset the owning
     // unique_ptrs: a caller may still hold a reference returned by GetEngine /
     // GetProduct / GetConfigManager / GetDiagnostic. Destroying the C++ objects
@@ -342,28 +406,14 @@ void SzCoreEnvironment::Destroy() {
     if (coreEngine_ != nullptr) {
         coreEngine_->Destroy();
     }
-    // Close the session, then end the environment this instance initialized.
-    // Best effort, as the v4 module destroys were: Destroy never throws.
+    // Close the session. A failed close (SENZ9833: a call outlived the close
+    // timeout) is not final: the environment destroy closes any session still
+    // open, and fails if it cannot.
     if (session_ != 0) {
         if (SzSession_close(session_) != 0) {
             SzEnvironment_clearLastException();
         }
         session_ = 0;
-    }
-    if (environmentInitialized_) {
-        if (SzEnvironment_destroy() != 0) {
-            SzEnvironment_clearLastException();
-        }
-        environmentInitialized_ = false;
-    }
-    destroyed_ = true;
-
-    // Release the per-process singleton slot so a new environment may be built.
-    {
-        std::lock_guard<std::mutex> classGuard(s_classMutex_);
-        if (s_activeInstance_ == this) {
-            s_activeInstance_ = nullptr;
-        }
     }
 }
 
