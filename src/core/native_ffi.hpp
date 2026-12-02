@@ -2,21 +2,33 @@
 //
 // Per docs/native-ffi-contract.md we bind the Senzing-shipped C headers
 // directly (compiled with -I/opt/senzing/er/sdk/c) rather than hand-declaring
-// externs. The classic headers (libSz*.h) provide init/destroy/reinit, the
-// per-module getLastException* accessors, and SzProduct_get{License,Version};
-// the helper header provides the struct-returning `*_helper` functions and
-// SzHelper_free. All are already `extern "C"`-wrapped.
+// externs. The SDK runs on the v5 session-handle C API: the environment
+// (libSzEnvironment.h: process-wide init/destroy + this thread's last
+// exception), one session (libSzSession.h), the engine and config manager
+// (libSzEngine.h, libSzConfigManager.h: session handle first), and the
+// process-level config, diagnostic and product forms (the *_V5 functions of
+// libSzConfig.h / libSzDiagnostic.h / libSzProduct.h). The result structs and
+// SzHelper_free come from the helper header. All are `extern "C"`-wrapped.
 #ifndef SENZING_SDK_CORE_NATIVE_FFI_HPP
 #define SENZING_SDK_CORE_NATIVE_FFI_HPP
 
-// Classic per-module headers: lifecycle + last-exception accessors + product.
-#include "libSz.h"
+#include "szhelpers/SzLang_helpers.h"
+
+#include "libSzEnvironment.h"
+#include "libSzSession.h"
+#include "libSzEngine.h"
+#include "libSzConfigManager.h"
 #include "libSzConfig.h"
-#include "libSzConfigMgr.h"
 #include "libSzDiagnostic.h"
 #include "libSzProduct.h"
 
-// Helper ABI: per-function struct-returning convenience layer + SzHelper_free.
-#include "szhelpers/SzLang_helpers.h"
+extern "C" {
+// The SDK takes ONE settings document (runtime and session groups together, as
+// SzEnvironmentBuilder::Settings always has) and splits it by the engine's own
+// rules: {"RUNTIME":{...},"SESSION":{...}}. libSzPrivate.h, which declares it,
+// is not shipped, so the binding declares the one export it uses (identical to
+// the libSzPrivate.h declaration).
+struct SzStringResult Szinternal_splitSettings(const char* settings);
+}
 
 #endif  // SENZING_SDK_CORE_NATIVE_FFI_HPP

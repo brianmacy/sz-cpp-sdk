@@ -1,6 +1,7 @@
 // SzCoreEnvironment.cpp -- native-backed SzEnvironment implementation.
 #include "senzing/sdk/core/SzCoreEnvironment.hpp"
 
+#include <cstddef>
 #include <stdexcept>
 #include <utility>
 
@@ -13,6 +14,46 @@
 #include "sz_helpers.hpp"
 
 namespace senzing::sdk::core {
+
+namespace {
+
+// The SzSession_getActiveConfigID failure of a session that runs no config.
+constexpr int64_t kErrSessionNoConfig = 9836;
+
+// The JSON object value of the top-level member `key` of `doc`, the canonical
+// document Szinternal_splitSettings returns ({"RUNTIME":{...},"SESSION":{...}},
+// no whitespace), searched from `from`. "{}" when the member is absent.
+std::string TierOf(const std::string& doc, const std::string& key,
+                   std::size_t& from) {
+    const std::string needle = "\"" + key + "\":{";
+    const std::size_t at = doc.find(needle, from);
+    if (at == std::string::npos) {
+        return "{}";
+    }
+    const std::size_t start = at + needle.size() - 1;
+    int depth = 0;
+    bool inString = false;
+    for (std::size_t i = start; i < doc.size(); ++i) {
+        const char ch = doc[i];
+        if (inString) {
+            if (ch == '\\') {
+                ++i;
+            } else if (ch == '"') {
+                inString = false;
+            }
+        } else if (ch == '"') {
+            inString = true;
+        } else if (ch == '{') {
+            ++depth;
+        } else if (ch == '}' && --depth == 0) {
+            from = i + 1;
+            return doc.substr(start, i - start + 1);
+        }
+    }
+    throw std::logic_error("Szinternal_splitSettings returned a malformed document");
+}
+
+}  // namespace
 
 // ---- Builder ----
 
@@ -125,9 +166,86 @@ void SzCoreEnvironment::EnsureActive() {
 
 SzCoreEngine& SzCoreEnvironment::EnsureEngine() {
     if (coreEngine_ == nullptr) {
+        EnsureSessionLocked();
+        AdoptConfigLocked();
         coreEngine_ = std::make_unique<SzCoreEngine>(*this);
     }
     return *coreEngine_;
+}
+
+void SzCoreEnvironment::EnsureEnvironmentLocked() {
+    if (environmentInitialized_) {
+        return;
+    }
+    // One settings document holds both tiers: split it by the engine's rules.
+    const std::string tiers = TakeResult(Szinternal_splitSettings(settings_.c_str()));
+    std::size_t from = 0;
+    runtimeSettings_ = TierOf(tiers, "RUNTIME", from);
+    sessionSettings_ = TierOf(tiers, "SESSION", from);
+    CheckReturnCode(SzEnvironment_init(instanceName_.c_str(),
+                                       runtimeSettings_.c_str(),
+                                       verboseLogging_ ? 1 : 0));
+    environmentInitialized_ = true;
+}
+
+std::uint64_t SzCoreEnvironment::EnsureSessionLocked() {
+    EnsureEnvironmentLocked();
+    if (session_ != 0) {
+        return session_;
+    }
+    SzSessionHandle session = 0;
+    const int64_t returnCode =
+        configID_.has_value()
+            ? SzSession_openWithConfigID(instanceName_.c_str(),
+                                         sessionSettings_.c_str(), *configID_,
+                                         &session)
+            : SzSession_open(instanceName_.c_str(), sessionSettings_.c_str(),
+                             &session);
+    CheckReturnCode(returnCode);
+    session_ = session;
+    return session_;
+}
+
+// The first engine or diagnostic runs the config a v4 engine picked at its init: the pinned config ID, else the
+// repository's default config as of now. The session may have been opened earlier for config-manager calls, so it
+// can run an older default, or none on an empty repository (SENZ9836); then it is reinitialized onto the target. With
+// no default config at all, the reinit fails the way a v4 engine init did.
+void SzCoreEnvironment::AdoptConfigLocked() {
+    if (coreEngine_ != nullptr || coreDiagnostic_ != nullptr) {
+        return;
+    }
+    int64_t target = 0;
+    if (configID_.has_value()) {
+        target = *configID_;
+    } else {
+        const SzInt64Result defaultConfig = SzConfigManager_getDefaultConfigID(session_);
+        CheckReturnCode(defaultConfig.returnCode);
+        target = defaultConfig.response;
+    }
+    int64_t activeConfigID = 0;
+    if (SzSession_getActiveConfigID(session_, &activeConfigID) == 0) {
+        if (target == 0 || activeConfigID == target) {
+            return;
+        }
+    } else {
+        if (SzEnvironment_getLastExceptionCode() != kErrSessionNoConfig) {
+            CheckReturnCode(-1);
+        }
+        SzEnvironment_clearLastException();
+    }
+    CheckReturnCode(SzSession_reinit(session_, target));
+}
+
+std::uint64_t SzCoreEnvironment::SessionHandle() {
+    std::lock_guard<std::mutex> guard(monitor_);
+    EnsureActiveLocked();
+    return EnsureSessionLocked();
+}
+
+void SzCoreEnvironment::EnsureEnvironment() {
+    std::lock_guard<std::mutex> guard(monitor_);
+    EnsureActiveLocked();
+    EnsureEnvironmentLocked();
 }
 
 // ---- SzEnvironment ----
@@ -136,6 +254,7 @@ SzProduct& SzCoreEnvironment::GetProduct() {
     std::lock_guard<std::mutex> guard(monitor_);
     EnsureActiveLocked();
     if (coreProduct_ == nullptr) {
+        EnsureEnvironmentLocked();
         coreProduct_ = std::make_unique<SzCoreProduct>(*this);
     }
     return *coreProduct_;
@@ -151,6 +270,7 @@ SzConfigManager& SzCoreEnvironment::GetConfigManager() {
     std::lock_guard<std::mutex> guard(monitor_);
     EnsureActiveLocked();
     if (coreConfigManager_ == nullptr) {
+        EnsureEnvironmentLocked();
         coreConfigManager_ = std::make_unique<SzCoreConfigManager>(*this);
     }
     return *coreConfigManager_;
@@ -160,6 +280,8 @@ SzDiagnostic& SzCoreEnvironment::GetDiagnostic() {
     std::lock_guard<std::mutex> guard(monitor_);
     EnsureActiveLocked();
     if (coreDiagnostic_ == nullptr) {
+        EnsureSessionLocked();
+        AdoptConfigLocked();
         coreDiagnostic_ = std::make_unique<SzCoreDiagnostic>(*this);
     }
     return *coreDiagnostic_;
@@ -169,11 +291,11 @@ int64_t SzCoreEnvironment::GetActiveConfigID() {
     std::lock_guard<std::mutex> guard(monitor_);
     EnsureActiveLocked();
     // Ensure the engine is initialized (mirrors C#: GetActiveConfigID forces
-    // GetEngine when the engine is not yet created), then query the native API.
+    // GetEngine when the engine is not yet created), then query the session.
     EnsureEngine();
-    Sz_getActiveConfigID_result result = Sz_getActiveConfigID_helper();
-    CheckReturnCode(result.returnCode, SzModule::Engine);
-    return result.configID;
+    int64_t configID = 0;
+    CheckReturnCode(SzSession_getActiveConfigID(session_, &configID));
+    return configID;
 }
 
 void SzCoreEnvironment::Reinitialize(int64_t configID) {
@@ -183,22 +305,13 @@ void SzCoreEnvironment::Reinitialize(int64_t configID) {
     // Reinitialize which sets `this.configID = configID` before branching. This
     // ensures a later lazily-created engine/diagnostic uses initWithConfigID.
     configID_ = configID;
-    // The native config ID is a global engine setting; reinit whichever native
-    // module is already initialized (mirrors C# Reinitialize). The engine path
-    // suffices when both are initialized since the setting is global.
-    if (coreEngine_ != nullptr) {
-        const int64_t returnCode = Sz_reinit(configID);
-        CheckReturnCode(returnCode, SzModule::Engine);
-    } else if (coreDiagnostic_ != nullptr) {
-        const int64_t returnCode = SzDiagnostic_reinit(configID);
-        CheckReturnCode(returnCode, SzModule::Diagnostic);
+    // The config ID is the session's: reinit the open session in place (calls
+    // in flight finish on their config). Nothing open yet: open the session on
+    // the pinned config (mirroring C#'s "force GetEngine").
+    if (session_ != 0) {
+        CheckReturnCode(SzSession_reinit(session_, configID));
     } else {
-        // Nothing initialized yet: force engine creation (plain Sz_init via the
-        // SzCoreEngine ctor, mirroring C#'s "force GetEngine"), then reinit it to
-        // the requested config so a later GetActiveConfigID observes it.
         EnsureEngine();
-        const int64_t returnCode = Sz_reinit(configID);
-        CheckReturnCode(returnCode, SzModule::Engine);
     }
 }
 
@@ -228,6 +341,20 @@ void SzCoreEnvironment::Destroy() {
     }
     if (coreEngine_ != nullptr) {
         coreEngine_->Destroy();
+    }
+    // Close the session, then end the environment this instance initialized.
+    // Best effort, as the v4 module destroys were: Destroy never throws.
+    if (session_ != 0) {
+        if (SzSession_close(session_) != 0) {
+            SzEnvironment_clearLastException();
+        }
+        session_ = 0;
+    }
+    if (environmentInitialized_) {
+        if (SzEnvironment_destroy() != 0) {
+            SzEnvironment_clearLastException();
+        }
+        environmentInitialized_ = false;
     }
     destroyed_ = true;
 

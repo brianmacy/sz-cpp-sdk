@@ -8,33 +8,22 @@
 namespace senzing::sdk::core {
 
 SzCoreProduct::SzCoreProduct(SzCoreEnvironment& env) : env_(env) {
-    // Initialize the native product module with the environment's settings.
-    const int64_t returnCode =
-        SzProduct_init(env_.GetInstanceName().c_str(), env_.GetSettings().c_str(),
-                       env_.IsVerboseLogging() ? 1 : 0);
-    CheckReturnCode(returnCode, SzModule::Product);
+    // The product calls are process-level: the environment initialized the
+    // native environment before constructing the product.
 }
 
 std::string SzCoreProduct::GetLicense() {
-    env_.EnsureActive();
-    // SzProduct_getLicense returns a statically-owned char* (do NOT free).
-    char* response = SzProduct_getLicense();
-    return response != nullptr ? std::string{response} : std::string{};
+    env_.EnsureEnvironment();
+    return TakeResult(SzProduct_getLicense_V5());
 }
 
 std::string SzCoreProduct::GetVersion() {
-    env_.EnsureActive();
-    // SzProduct_getVersion returns a statically-owned char* (do NOT free).
-    char* response = SzProduct_getVersion();
-    return response != nullptr ? std::string{response} : std::string{};
+    env_.EnsureEnvironment();
+    return TakeResult(SzProduct_getVersion_V5());
 }
 
 void SzCoreProduct::Destroy() {
     std::lock_guard<std::mutex> guard(monitor_);
-    if (destroyed_) {
-        return;
-    }
-    SzProduct_destroy();
     destroyed_ = true;
 }
 

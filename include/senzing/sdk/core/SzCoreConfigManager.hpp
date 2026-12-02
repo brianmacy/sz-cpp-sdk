@@ -52,18 +52,12 @@ public:
     /// environment during teardown.
     void Destroy();
 
-    /// True once the native SzConfig_* module has been destroyed.
+    /// True once Destroy has been called.
     [[nodiscard]] bool IsDestroyed();
 
 private:
-    /// Lazily initializes the native SzConfigMgr_* module. Caller must hold
-    /// monitor_. Throws the mapped SzException on init failure.
-    void EnsureConfigMgrInitialized();
-
     SzCoreEnvironment& env_;
     std::mutex monitor_;
-    bool configInitialized_{false};
-    bool configMgrInitialized_{false};
     bool destroyed_{false};
 };
 

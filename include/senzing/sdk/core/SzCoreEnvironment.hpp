@@ -97,6 +97,17 @@ public:
     /// cleanly instead of using a torn-down native module.
     void EnsureActive();
 
+    /// The handle of this environment's ONE session (v5 session-handle C API):
+    /// on first use, initializes the native environment (SzEnvironment_init,
+    /// on the runtime groups of the settings) and opens the session
+    /// (SzSession_open / SzSession_openWithConfigID, on the session groups).
+    /// Throws SzEnvironmentDestroyedException after Destroy.
+    std::uint64_t SessionHandle();
+
+    /// Initializes the native environment (not the session) on first use: the
+    /// process-level config and product calls need only the environment.
+    void EnsureEnvironment();
+
 private:
     SzCoreEnvironment(std::string instanceName, std::string settings,
                       bool verboseLogging, std::optional<int64_t> configID);
@@ -110,6 +121,16 @@ private:
     /// is the sole owner of the native `Sz_*` engine init.
     SzCoreEngine& EnsureEngine();
 
+    /// Caller holds monitor_. See EnsureEnvironment / SessionHandle.
+    void EnsureEnvironmentLocked();
+    std::uint64_t EnsureSessionLocked();
+
+    /// Caller holds monitor_. When the first engine or diagnostic is created,
+    /// the session runs the pinned config ID, else the repository's default
+    /// config as of now, as the v4 engine init picked it: a session opened
+    /// earlier for config-manager calls may run an older default, or none.
+    void AdoptConfigLocked();
+
     std::string instanceName_;
     std::string settings_;
     bool verboseLogging_;
@@ -117,6 +138,15 @@ private:
 
     mutable std::mutex monitor_;
     bool destroyed_{false};
+
+    /// The two tiers of settings_ (Szinternal_splitSettings), set with the
+    /// environment.
+    std::string runtimeSettings_;
+    std::string sessionSettings_;
+    /// True once this instance initialized the native environment.
+    bool environmentInitialized_{false};
+    /// The open session (0: none yet).
+    std::uint64_t session_{0};
 
     // Per-process singleton enforcement (mirrors C# active-instance pattern).
     static std::mutex s_classMutex_;
