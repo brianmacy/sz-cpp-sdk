@@ -20,6 +20,10 @@ own `version-build` packaging scheme).
   `sz_error_map.inc` and the `SZ_ERRORS_JSON` CMake variable are removed. The
   v5 session codes now throw `SzRetryableException` (9819, 9832, 9833) or
   `SzUnrecoverableException` (9824) instead of the base `SzException`.
+  `SzExceptionMapperTest` fails unless every category libSz lists has a class
+  of its own name, or an entry in
+  `test/data/error_categories_mapped_by_parent.yaml` naming the ancestor it
+  maps to (today the six session categories).
 - The process-level config, diagnostic and product calls use the plain v5
   names (`SzConfig_create`, ...): libSz dropped the `_V5` suffix.
 

@@ -1,0 +1,19 @@
+# The libSz error categories (SzError_getCategories) this SDK has no exception class of its own
+# for, each with the category whose class it throws instead: its nearest ancestor that has one.
+# Every other category libSz lists must have a class of its own name (SzFooError ->
+# SzFooException): SzExceptionMapperTest fails on a category in neither set, so a new libSz
+# category needs a decision here or a class. Format: one `Category: MappedCategory` per line.
+
+# SENZ9818: the handle is dead; open a new session.
+SzSessionClosedError: SzError
+# SENZ9819: a slot frees when another session closes.
+SzSessionCapReachedError: SzRetryableError
+# SENZ9820: close or destroy from inside a call on the session; it completes when the call exits.
+SzCloseInCallError: SzError
+# SENZ9824: the session refuses every call until it is closed.
+SzSessionFaultedError: SzUnrecoverableError
+# SENZ9832: call destroy again.
+SzDestroyIncompleteError: SzRetryableError
+# SENZ9833: close again (this SDK closes its session in Destroy(); the environment destroy that
+# follows closes it, or fails with SENZ9832 for a retried Destroy()).
+SzCloseTimedOutError: SzRetryableError

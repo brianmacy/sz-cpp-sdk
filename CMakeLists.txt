@@ -262,7 +262,9 @@ if(SZ_CPP_SDK_BUILD_TESTS)
         SZ_TEST_CONFIG_PATH="${SZ_CONFIG_PATH}"
         # SzFlagsTest validates the generated flags runtime API against the same
         # szflags.json the header was generated from (no hardcoded flag tables).
-        SZ_TEST_FLAGS_JSON="${SZ_FLAGS_JSON}")
+        SZ_TEST_FLAGS_JSON="${SZ_FLAGS_JSON}"
+        # SzExceptionMapperTest: the categories this SDK maps to an ancestor's class.
+        SZ_TEST_MAPPED_BY_PARENT="${CMAKE_CURRENT_SOURCE_DIR}/test/data/error_categories_mapped_by_parent.yaml")
 
     include(GoogleTest)
     # ASAN_OPTIONS=alloc_dealloc_mismatch=0: the closed-source libSz.so internally
