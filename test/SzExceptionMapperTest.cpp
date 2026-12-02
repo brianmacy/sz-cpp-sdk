@@ -4,10 +4,17 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <regex>
 #include <string>
+#include <typeinfo>
+
+#if !defined(_MSC_VER)
+#include <cxxabi.h>
+#endif
 
 #include "SzExceptionMapper.hpp"
 #include "senzing/sdk/SzException.hpp"
@@ -41,6 +48,31 @@ std::map<std::string, std::string> MappedByParent() {
     return mapped;
 }
 
+// The unqualified name of the dynamic class of @p type ("SzNotFoundException").
+std::string ClassName(const std::type_info& type) {
+#if defined(_MSC_VER)
+    std::string name = type.name();  // "class senzing::sdk::SzNotFoundException"
+#else
+    int status = 0;
+    const std::unique_ptr<char, void (*)(void*)> demangled(
+        abi::__cxa_demangle(type.name(), nullptr, nullptr, &status), std::free);
+    std::string name = status == 0 && demangled ? demangled.get() : type.name();
+#endif
+    const auto colons = name.rfind("::");
+    return colons == std::string::npos ? name : name.substr(colons + 2);
+}
+
+// The class a category's exception must be: SzFooError -> SzFooException (the
+// root, SzError, is SzException).
+std::string ClassForCategory(const std::string& category) {
+    static const std::string kError = "Error";
+    if (category.size() <= kError.size() ||
+        category.compare(category.size() - kError.size(), kError.size(), kError) != 0) {
+        return category;
+    }
+    return category.substr(0, category.size() - kError.size()) + "Exception";
+}
+
 // Every category libSz lists has a class of its own name, except those the data
 // file maps to an ancestor's; those map exactly to the ancestor it names. A
 // category in neither set (new in libSz, or a class removed here) fails.
@@ -62,6 +94,9 @@ TEST(SzExceptionMapperTest, EveryListedCategoryHasItsOwnClassOrAListedParentMapp
             ADD_FAILURE() << category << " did not throw an SzException";
         } catch (const SzException& e) {
             EXPECT_EQ(e.ErrorCode(), 9999) << category;
+            // The class thrown, not just the name looked up: a category wired to
+            // another category's class fails here.
+            EXPECT_EQ(ClassName(typeid(e)), ClassForCategory(expected)) << category;
         }
     }
     for (const auto& [category, mapped] : byParent) {
