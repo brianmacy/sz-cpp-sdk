@@ -128,8 +128,8 @@ namespace {
 // definition.
 std::string ExportAndClose(const SzHandleResult& created) {
     CheckReturnCode(created.returnCode);
-    const SzStringResult exported = SzConfig_export_V5(created.response);
-    const int64_t closeCode = SzConfig_close_V5(created.response);
+    const SzStringResult exported = SzConfig_export(created.response);
+    const int64_t closeCode = SzConfig_close(created.response);
     std::string configDef = TakeResult(exported);
     CheckReturnCode(closeCode);
     return configDef;
@@ -140,7 +140,7 @@ std::string ExportAndClose(const SzHandleResult& created) {
 std::unique_ptr<SzConfig> SzCoreConfigManager::CreateConfig() {
     env_.EnsureEnvironment();
     std::lock_guard<std::mutex> guard(monitor_);
-    std::string configDef = ExportAndClose(SzConfig_create_V5());
+    std::string configDef = ExportAndClose(SzConfig_create());
     return std::make_unique<SzCoreConfig>(env_, std::move(configDef));
 }
 
@@ -149,7 +149,7 @@ std::unique_ptr<SzConfig> SzCoreConfigManager::CreateConfig(
     env_.EnsureEnvironment();
     std::lock_guard<std::mutex> guard(monitor_);
     std::string configDef =
-        ExportAndClose(SzConfig_load_V5(configDefinition.c_str()));
+        ExportAndClose(SzConfig_load(configDefinition.c_str()));
     return std::make_unique<SzCoreConfig>(env_, std::move(configDef));
 }
 

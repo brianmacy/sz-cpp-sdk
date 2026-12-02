@@ -202,10 +202,11 @@ LD_LIBRARY_PATH=/opt/senzing/er/lib ctest --test-dir build -R <TestName>        
   `/opt/senzing/er/resources/templates/G2C.db`, builds the settings JSON, and bootstraps a default
   config via this SDK (`CreateConfig` → `RegisterConfig` → `SetDefaultConfigID`). Never simulate or
   hand-fabricate entity-resolution results.
-- **Flags & error mapping are generated at configure time** (`tools/gen_flags.py` from
-  `/opt/senzing/er/sdk/szflags.json` → `SzFlags.hpp`; `tools/gen_errors.py` from `szerrors.json`) —
-  no hardcoded flag values or error tables. They re-generate against whatever Senzing version is
-  installed.
+- **Flags are generated at configure time** (`tools/gen_flags.py` from
+  `/opt/senzing/er/sdk/szflags.json` → `SzFlags.hpp`); **error mapping asks libSz at runtime**
+  (`SzError_getCategory` / `SzError_getCategories`, `libSzError.h`: a category maps to the
+  `SzException` subclass of its name, else its nearest ancestor's) — no hardcoded flag values or
+  error tables.
 - Examples: `examples/*.cpp` build to `build/sz_*`; run with `SENZING_ENGINE_CONFIGURATION_JSON` set
   and `LD_LIBRARY_PATH=/opt/senzing/er/lib` (see `examples/README.md`).
 - Consume downstream via `add_subdirectory`/`FetchContent`, or installed `find_package(SzCppSdk)` →

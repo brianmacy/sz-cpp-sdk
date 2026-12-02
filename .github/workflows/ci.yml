@@ -20,7 +20,7 @@
 #   * Repo bootstrap: the `senzingrepo` package (senzingrepo_2.0.1-1_all.deb from
 #     senzing-production-apt.s3.amazonaws.com) -- the OS-detecting apt configurer.
 #   * senzingsdk-runtime -> libSz.so, native C headers (/opt/senzing/er/sdk/c),
-#     szflags.json + szerrors.json (codegen inputs), /etc/opt/senzing config,
+#     szflags.json (codegen input), /etc/opt/senzing config,
 #     /opt/senzing/data support files, and the rules/resources tree.
 #   * senzingsdk-setup    -> the SQLite schema SQL
 #     (/opt/senzing/er/resources/schema/szcore-schema-sqlite-create.sql) that the
@@ -85,7 +85,6 @@ jobs:
           test -f /opt/senzing/er/lib/libSz.so
           test -d /opt/senzing/er/sdk/c
           test -f /opt/senzing/er/sdk/szflags.json
-          test -f /opt/senzing/er/sdk/szerrors.json
           test -d /etc/opt/senzing
           test -d /opt/senzing/data
           test -f /opt/senzing/er/resources/schema/szcore-schema-sqlite-create.sql

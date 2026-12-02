@@ -40,8 +40,6 @@ set(SZ_NATIVE_LIB "${SZ_NATIVE_ROOT}/lib/libSz.so"
     CACHE FILEPATH "Senzing native shared library")
 set(SZ_FLAGS_JSON "${SZ_NATIVE_ROOT}/sdk/szflags.json"
     CACHE FILEPATH "Senzing flags JSON")
-set(SZ_ERRORS_JSON "${SZ_NATIVE_ROOT}/sdk/szerrors.json"
-    CACHE FILEPATH "Senzing errors JSON")
 
 # Runtime paths used by the test fixture to build a local SQLite repository.
 # Overridable so the suite runs against any install location (canonical /opt by
@@ -80,21 +78,10 @@ add_custom_command(
     COMMENT "Generating SzFlags.hpp from ${SZ_FLAGS_JSON}"
     VERBATIM)
 
-# ---- Code generation: sz_error_map.inc from szerrors.json ----
-set(SZ_ERROR_MAP_INC "${SZ_GENERATED_DIR}/src/core/sz_error_map.inc")
-file(MAKE_DIRECTORY "${SZ_GENERATED_DIR}/src/core")
-
-add_custom_command(
-    OUTPUT "${SZ_ERROR_MAP_INC}"
-    COMMAND ${Python3_EXECUTABLE}
-            "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_errors.py"
-            "${SZ_ERRORS_JSON}" "${SZ_ERROR_MAP_INC}"
-    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_errors.py" "${SZ_ERRORS_JSON}"
-    COMMENT "Generating sz_error_map.inc from ${SZ_ERRORS_JSON}"
-    VERBATIM)
-
+# Error categories are named at runtime by libSz (SzError_getCategory /
+# SzError_getCategories, libSzError.h): no error-code table is generated.
 add_custom_target(sz_codegen
-    DEPENDS "${SZ_FLAGS_HEADER}" "${SZ_ERROR_MAP_INC}")
+    DEPENDS "${SZ_FLAGS_HEADER}")
 
 # ---- Library target ----
 add_library(sz_cpp_sdk
@@ -127,7 +114,6 @@ target_include_directories(sz_cpp_sdk
         "$<INSTALL_INTERFACE:${SZ_NATIVE_INCLUDE}>"
     PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src/core"
-        "${SZ_GENERATED_DIR}/src/core")  # generated sz_error_map.inc
 
 target_link_libraries(sz_cpp_sdk PUBLIC "${SZ_NATIVE_LIB}")
 
@@ -242,6 +228,7 @@ if(SZ_CPP_SDK_BUILD_TESTS)
 
     add_executable(sz_cpp_sdk_tests
         test/SzExceptionTest.cpp
+        test/SzExceptionMapperTest.cpp
         test/SzEnvironmentDestroyedExceptionTest.cpp
         test/SzRecordTest.cpp
         test/SzFlagsTest.cpp

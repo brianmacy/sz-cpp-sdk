@@ -13,6 +13,16 @@ own `version-build` packaging scheme).
 
 ### Changed
 
+- The native error-code → exception mapping asks libSz for the code's category
+  name at runtime (`SzError_getCategory`, `libSzError.h`) and throws the
+  `SzException` subclass of that name, else of its nearest ancestor category
+  (`SzError_getCategories`). `tools/gen_errors.py`, the generated
+  `sz_error_map.inc` and the `SZ_ERRORS_JSON` CMake variable are removed. The
+  v5 session codes now throw `SzRetryableException` (9819, 9832, 9833) or
+  `SzUnrecoverableException` (9824) instead of the base `SzException`.
+- The process-level config, diagnostic and product calls use the plain v5
+  names (`SzConfig_create`, ...): libSz dropped the `_V5` suffix.
+
 - The native layer runs on the Senzing v5 session-handle C API: an
   `SzCoreEnvironment` holds one native environment and one session, every
   engine, config-manager and diagnostic call runs on that session, and

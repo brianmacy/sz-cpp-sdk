@@ -6,9 +6,10 @@
 // (libSzEnvironment.h: process-wide init/destroy + this thread's last
 // exception), one session (libSzSession.h), the engine and config manager
 // (libSzEngine.h, libSzConfigManager.h: session handle first), and the
-// process-level config, diagnostic and product forms (the *_V5 functions of
-// libSzConfig.h / libSzDiagnostic.h / libSzProduct.h). The result structs and
-// SzHelper_free come from the helper header. All are `extern "C"`-wrapped.
+// process-level config, diagnostic and product forms (libSzConfig.h /
+// libSzDiagnostic.h / libSzProduct.h), and the error categories (libSzError.h).
+// The result structs and SzHelper_free come from the helper header. All are
+// `extern "C"`-wrapped.
 #ifndef SENZING_SDK_CORE_NATIVE_FFI_HPP
 #define SENZING_SDK_CORE_NATIVE_FFI_HPP
 
@@ -21,6 +22,7 @@
 #include "libSzConfig.h"
 #include "libSzDiagnostic.h"
 #include "libSzProduct.h"
+#include "libSzError.h"
 
 extern "C" {
 // The SDK takes ONE settings document (runtime and session groups together, as

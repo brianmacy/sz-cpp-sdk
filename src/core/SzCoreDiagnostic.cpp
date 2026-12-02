@@ -14,7 +14,7 @@ namespace senzing::sdk::core {
 
 namespace {
 
-// The string value of `"repositoryId"` in a SzDiagnostic_getRepositoryInfo_V5
+// The string value of `"repositoryId"` in a SzDiagnostic_getRepositoryInfo
 // document (an ID is a plain token: no escapes).
 std::string RepositoryIdOf(const std::string& info) {
     const std::string key = "\"repositoryId\"";
@@ -39,11 +39,11 @@ SzCoreDiagnostic::SzCoreDiagnostic(SzCoreEnvironment& env) : env_(env) {
 }
 
 std::string SzCoreDiagnostic::GetRepositoryInfo() {
-    return TakeResult(SzDiagnostic_getRepositoryInfo_V5(env_.SessionHandle()));
+    return TakeResult(SzDiagnostic_getRepositoryInfo(env_.SessionHandle()));
 }
 
 std::string SzCoreDiagnostic::CheckRepositoryPerformance(int32_t secondsToRun) {
-    return TakeResult(SzDiagnostic_checkRepositoryPerformance_V5(
+    return TakeResult(SzDiagnostic_checkRepositoryPerformance(
         env_.SessionHandle(), secondsToRun));
 }
 
@@ -52,12 +52,12 @@ void SzCoreDiagnostic::PurgeRepository() {
     // read from its repository info.
     const SzSessionHandle session = env_.SessionHandle();
     const std::string repositoryId =
-        RepositoryIdOf(TakeResult(SzDiagnostic_getRepositoryInfo_V5(session)));
-    CheckReturnCode(SzDiagnostic_purgeRepository_V5(session, repositoryId.c_str()));
+        RepositoryIdOf(TakeResult(SzDiagnostic_getRepositoryInfo(session)));
+    CheckReturnCode(SzDiagnostic_purgeRepository(session, repositoryId.c_str()));
 }
 
 std::string SzCoreDiagnostic::GetFeature(int64_t featureID) {
-    return TakeResult(SzDiagnostic_getFeature_V5(env_.SessionHandle(), featureID));
+    return TakeResult(SzDiagnostic_getFeature(env_.SessionHandle(), featureID));
 }
 
 void SzCoreDiagnostic::Destroy() {

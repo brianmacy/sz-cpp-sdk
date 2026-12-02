@@ -14,12 +14,12 @@ SzCoreProduct::SzCoreProduct(SzCoreEnvironment& env) : env_(env) {
 
 std::string SzCoreProduct::GetLicense() {
     env_.EnsureEnvironment();
-    return TakeResult(SzProduct_getLicense_V5());
+    return TakeResult(SzProduct_getLicense());
 }
 
 std::string SzCoreProduct::GetVersion() {
     env_.EnsureEnvironment();
-    return TakeResult(SzProduct_getVersion_V5());
+    return TakeResult(SzProduct_getVersion());
 }
 
 void SzCoreProduct::Destroy() {
