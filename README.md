@@ -107,7 +107,6 @@ int main() {
     auto env = core::SzCoreEnvironment::NewBuilder()
                    .InstanceName("my-app")
                    .Settings(std::getenv("SENZING_ENGINE_CONFIGURATION_JSON"))
-                   .VerboseLogging(false)
                    .Build();
     try {
         std::cout << env->GetProduct().GetVersion() << "\n";

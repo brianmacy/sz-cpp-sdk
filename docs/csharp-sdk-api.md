@@ -53,7 +53,6 @@ environment is thread-safe (≈45 lock/Interlocked sites). The C++ port mirrors 
 SzEnvironment env = SzCoreEnvironment.NewBuilder()
     .InstanceName(instanceName)   // string
     .Settings(settings)           // string (SENZING_ENGINE_CONFIGURATION_JSON)
-    .VerboseLogging(false)        // bool
     .Build();
 ```
 

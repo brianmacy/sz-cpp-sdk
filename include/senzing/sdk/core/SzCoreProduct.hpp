@@ -18,7 +18,7 @@ class SzCoreEnvironment;
 class SzCoreProduct final : public SzProduct {
 public:
     /// Constructs and initializes the native product module using the owning
-    /// environment's instance name / settings / verbose flag. Throws the mapped
+    /// environment's instance name / settings. Throws the mapped
     /// SzException on native init failure.
     explicit SzCoreProduct(SzCoreEnvironment& env);
     ~SzCoreProduct() override = default;

@@ -72,12 +72,6 @@ SzCoreEnvironment::Builder& SzCoreEnvironment::Builder::Settings(
     return *this;
 }
 
-SzCoreEnvironment::Builder& SzCoreEnvironment::Builder::VerboseLogging(
-    bool verboseLogging) {
-    verboseLogging_ = verboseLogging;
-    return *this;
-}
-
 SzCoreEnvironment::Builder& SzCoreEnvironment::Builder::ConfigID(
     int64_t configID) {
     configID_ = configID;
@@ -100,7 +94,7 @@ std::unique_ptr<SzCoreEnvironment> SzCoreEnvironment::Builder::Build() {
     const std::string settings = normalize(settings_, kDefaultSettings);
     // Private constructor; use `new` since make_unique cannot access it.
     return std::unique_ptr<SzCoreEnvironment>(
-        new SzCoreEnvironment(instanceName, settings, verboseLogging_, configID_));
+        new SzCoreEnvironment(instanceName, settings, configID_));
 }
 
 SzCoreEnvironment::Builder SzCoreEnvironment::NewBuilder() { return Builder{}; }
@@ -118,11 +112,10 @@ SzCoreEnvironment* SzCoreEnvironment::GetActiveInstance() {
 // ---- Construction / destruction ----
 
 SzCoreEnvironment::SzCoreEnvironment(std::string instanceName,
-                                     std::string settings, bool verboseLogging,
+                                     std::string settings,
                                      std::optional<int64_t> configID)
     : instanceName_(std::move(instanceName)),
       settings_(std::move(settings)),
-      verboseLogging_(verboseLogging),
       configID_(configID) {
     // Enforce the per-process singleton: a second active environment is a misuse
     // error (mirrors C#'s InvalidOperationException -> our std::logic_error).
@@ -188,10 +181,6 @@ const std::string& SzCoreEnvironment::GetSettings() const noexcept {
     return settings_;
 }
 
-bool SzCoreEnvironment::IsVerboseLogging() const noexcept {
-    return verboseLogging_;
-}
-
 std::optional<int64_t> SzCoreEnvironment::GetConfigID() const noexcept {
     return configID_;
 }
@@ -227,8 +216,7 @@ void SzCoreEnvironment::EnsureEnvironmentLocked() {
     runtimeSettings_ = TierOf(tiers, "RUNTIME", from);
     sessionSettings_ = TierOf(tiers, "SESSION", from);
     CheckReturnCode(SzEnvironment_init(instanceName_.c_str(),
-                                       runtimeSettings_.c_str(),
-                                       verboseLogging_ ? 1 : 0));
+                                       runtimeSettings_.c_str()));
     environmentInitialized_ = true;
 }
 

@@ -67,7 +67,6 @@ inline EnvGuard BuildEnvironment(const std::string& instanceName) {
     auto env = core::SzCoreEnvironment::NewBuilder()
                    .InstanceName(instanceName)
                    .Settings(GetSettingsFromEnv())
-                   .VerboseLogging(false)
                    .Build();
     return EnvGuard(std::move(env));
 }

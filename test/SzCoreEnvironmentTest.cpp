@@ -5,7 +5,7 @@
 // Coverage vs. the C# cases:
 //   ported/adapted : builder defaults + custom (TestNewDefaultBuilder/
 //                    TestNewCustomBuilder), accessors (TestGetInstanceName/
-//                    GetSettings/GetConfigID/IsVerboseLogging), per-process
+//                    GetSettings/GetConfigID), per-process
 //                    singleton (TestSingletonViolation/TestSingletonAdherence/
 //                    TestGetActiveInstance), TestDestroy, subsystem caching +
 //                    post-destroy throw (TestGetConfigManager/Diagnostic/Engine/
@@ -60,7 +60,6 @@ public:
         auto env = SzCoreEnvironment::NewBuilder()
                        .InstanceName(GetInstanceName("prepare"))
                        .Settings(GetRepoSettings())
-                       .VerboseLogging(false)
                        .Build();
         auto& configMgr = env->GetConfigManager();
 
@@ -91,26 +90,22 @@ TEST_F(SzCoreEnvironmentTest, TestNewDefaultBuilder) {
     auto env = SzCoreEnvironment::NewBuilder().Settings(GetRepoSettings()).Build();
     EXPECT_EQ(env->GetInstanceName(), SzCoreEnvironment::kDefaultInstanceName);
     EXPECT_EQ(env->GetSettings(), GetRepoSettings());
-    EXPECT_FALSE(env->IsVerboseLogging());
     EXPECT_FALSE(env->GetConfigID().has_value());
     env->Destroy();
 }
 
-// Mirrors C# TestNewCustomBuilder (verbose x instanceName, including blanks).
+// Mirrors C# TestNewCustomBuilder (instanceName, including blanks; V5 has no
+// verbose flag: logging is set through SzLogging, G2 GDEV-5157).
 TEST_F(SzCoreEnvironmentTest, TestNewCustomBuilder) {
     const std::string settings = GetRepoSettings();
     struct Case {
-        bool verbose;
         std::string instanceName;
     };
-    const std::vector<Case> cases = {
-        {true, "Custom Instance"}, {false, "Custom Instance"},
-        {true, " "},               {false, ""}};
+    const std::vector<Case> cases = {{"Custom Instance"}, {" "}, {""}};
     for (const Case& c : cases) {
         auto env = SzCoreEnvironment::NewBuilder()
                        .InstanceName(c.instanceName)
                        .Settings(settings)
-                       .VerboseLogging(c.verbose)
                        .Build();
         const bool blank =
             c.instanceName.find_first_not_of(" \t\n\r\f\v") == std::string::npos;
@@ -118,7 +113,6 @@ TEST_F(SzCoreEnvironmentTest, TestNewCustomBuilder) {
             blank ? SzCoreEnvironment::kDefaultInstanceName : c.instanceName;
         EXPECT_EQ(env->GetInstanceName(), expected);
         EXPECT_EQ(env->GetSettings(), settings);
-        EXPECT_EQ(env->IsVerboseLogging(), c.verbose);
         EXPECT_FALSE(env->GetConfigID().has_value());
         env->Destroy();
     }
@@ -265,18 +259,6 @@ TEST_F(SzCoreEnvironmentTest, TestGetSettings) {
         }
         auto env = SzCoreEnvironment::NewBuilder().Settings(settings).Build();
         EXPECT_EQ(env->GetSettings(), expected);
-        env->Destroy();
-    }
-}
-
-// Mirrors C# TestIsVerboseLogging.
-TEST_F(SzCoreEnvironmentTest, TestIsVerboseLogging) {
-    for (const bool verbose : {true, false}) {
-        auto env = SzCoreEnvironment::NewBuilder()
-                       .Settings(GetRepoSettings())
-                       .VerboseLogging(verbose)
-                       .Build();
-        EXPECT_EQ(env->IsVerboseLogging(), verbose);
         env->Destroy();
     }
 }

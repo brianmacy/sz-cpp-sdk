@@ -38,7 +38,6 @@ public:
     public:
         Builder& InstanceName(const std::string& instanceName);
         Builder& Settings(const std::string& settings);
-        Builder& VerboseLogging(bool verboseLogging);
         /// Pins an explicit configuration ID for native initialization (mirrors
         /// C# AbstractBuilder.ConfigID). When set, engine/diagnostic init goes
         /// through the *_initWithConfigID native path instead of the plain init.
@@ -48,7 +47,6 @@ public:
     private:
         std::string instanceName_{kDefaultInstanceName};
         std::string settings_{kDefaultSettings};
-        bool verboseLogging_{false};
         std::optional<int64_t> configID_;
     };
 
@@ -79,7 +77,6 @@ public:
     // ---- Internal accessors used by owned subsystems ----
     [[nodiscard]] const std::string& GetInstanceName() const noexcept;
     [[nodiscard]] const std::string& GetSettings() const noexcept;
-    [[nodiscard]] bool IsVerboseLogging() const noexcept;
 
     /// The explicit configuration ID this environment is pinned to, or
     /// std::nullopt to use the repository's default configuration. Mirrors C#
@@ -111,7 +108,7 @@ public:
 
 private:
     SzCoreEnvironment(std::string instanceName, std::string settings,
-                      bool verboseLogging, std::optional<int64_t> configID);
+                      std::optional<int64_t> configID);
 
     /// Throws SzEnvironmentDestroyedException if this environment has been
     /// destroyed, or its teardown is pending. Caller must hold monitor_.
@@ -141,7 +138,6 @@ private:
 
     std::string instanceName_;
     std::string settings_;
-    bool verboseLogging_;
     std::optional<int64_t> configID_;
 
     mutable std::mutex monitor_;

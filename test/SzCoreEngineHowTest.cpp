@@ -36,7 +36,6 @@ public:
         auto env = senzing::sdk::core::SzCoreEnvironment::NewBuilder()
                        .InstanceName(GetInstanceName("load"))
                        .Settings(GetRepoSettings())
-                       .VerboseLogging(false)
                        .Build();
         SzEngine& engine = env->GetEngine();
         engine.AddRecord(kDS, "R1", senzing::sdk::test::SampleRecord1());
