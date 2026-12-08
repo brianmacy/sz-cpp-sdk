@@ -38,7 +38,6 @@ using namespace senzing::sdk;
 auto env = core::SzCoreEnvironment::NewBuilder()
                .InstanceName("my-app")
                .Settings(settings)        // SENZING_ENGINE_CONFIGURATION_JSON
-               .VerboseLogging(false)
                .Build();
 
 SzEngine& engine = env->GetEngine();

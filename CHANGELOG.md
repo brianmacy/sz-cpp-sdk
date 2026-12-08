@@ -11,6 +11,13 @@ own `version-build` packaging scheme).
 
 ## [Unreleased]
 
+### Removed
+
+- `SzCoreEnvironment::Builder::VerboseLogging` and `SzCoreEnvironment::IsVerboseLogging`
+  (G2 GDEV-5157): V5 `SzEnvironment_init` has no verbose parameter; logging is
+  set through SzLogging (`SzLogging_setLogLevel`). Needs a libSz built at or
+  after GDEV-5157.
+
 ### Changed
 
 - The native error-code → exception mapping asks libSz for the code's category

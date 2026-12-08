@@ -91,7 +91,6 @@ C# constructs the environment via a fluent builder and never `new`s the core typ
 SzEnvironment env = SzCoreEnvironment.NewBuilder()
                                      .InstanceName(instanceName)
                                      .Settings(settings)
-                                     .VerboseLogging(false)
                                      .Build();
 SzEngine engine = env.GetEngine();
 ...
@@ -100,7 +99,8 @@ env.Destroy();   // when done, often in a finally block
 
 C++ target: `senzing::sdk::core::SzCoreEnvironment::NewBuilder()...Build()` returning a handle to the
 `senzing::sdk::SzEnvironment` interface. **Verified** builder options to mirror: `NewBuilder()`,
-`InstanceName(string)`, `Settings(string)`, `VerboseLogging(bool)`, `Build()`. Any additional option
+`InstanceName(string)`, `Settings(string)`, `Build()` (V5 drops C#'s `VerboseLogging(bool)`: logging is set through
+SzLogging, G2 GDEV-5157). Any additional option
 (e.g. specifying an active config id at build time, which the Java builder exposes) is **not yet
 confirmed for C#** — verify against `SzCoreEnvironment.Builder` via the MCP before adding it. The
 environment is effectively a per-process singleton — **one factory per process**; `Destroy()` tears

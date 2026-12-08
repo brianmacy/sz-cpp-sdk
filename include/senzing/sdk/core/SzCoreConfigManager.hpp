@@ -3,7 +3,7 @@
 // Ports core/SzCoreConfigManager.cs. Owns the native SzConfig_* module (for
 // create/load) and lazily the SzConfigMgr_* module (for the persisted config
 // registry / default config ID). Both native modules are initialized with the
-// owning environment's instance name / settings / verbose flag. Constructed and
+// owning environment's instance name / settings. Constructed and
 // lifecycle-managed by SzCoreEnvironment (obtain via GetConfigManager).
 #ifndef SENZING_SDK_CORE_SZCORECONFIGMANAGER_HPP
 #define SENZING_SDK_CORE_SZCORECONFIGMANAGER_HPP

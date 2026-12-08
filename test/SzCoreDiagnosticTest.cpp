@@ -70,7 +70,6 @@ public:
         auto env = senzing::sdk::core::SzCoreEnvironment::NewBuilder()
                        .InstanceName(GetInstanceName("prepare"))
                        .Settings(GetRepoSettings())
-                       .VerboseLogging(false)
                        .Build();
         SzEngine& engine = env->GetEngine();
 
