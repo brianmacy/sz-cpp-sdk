@@ -3,16 +3,14 @@
 # The tests run against the REAL native Senzing engine (no mocks), so the job
 # provisions a Senzing runtime at the canonical /opt/senzing paths.
 #
-# Version: the production apt repo's current 4.x line (4.3.3). The SDK's public
-# surface mirrors the C# 4.3.0 API; the public API is byte-for-byte identical
-# between 4.3.2 and 4.4.0 (verified by diffing the installed 4.4.0 Senzing.Sdk
-# package against the 4.3.0 source -- only two additive flag-metadata types,
-# SzFlagInfo / SzFlagUsageGroupInfo, differ; no interface/method/exception
-# changes). The SDK was verified to build AND pass all tests against a real
-# 4.3.2 install, so CI tracks the stable production line rather than the
-# staging-only 4.4.x. Bump SENZING_VERSION when a newer build promotes to
-# production (flags/error tables regenerate from the installed JSON at configure
-# time, so no source change is needed for a version bump).
+# Version: Senzing 4.5.0 is the MINIMUM -- SzLogging binds libSzLogging.h, first
+# shipped in 4.5.0 (CMake fails at configure time without it). 4.5.0-26320 is in
+# the production apt repo (noble/jammy) and its senzingsdk-runtime ships
+# /opt/senzing/er/sdk/c/libSzLogging.h, /etc/opt/senzing and the codegen JSON
+# (verified by listing the .deb). The SDK's subsystem surface still mirrors the
+# C# 4.3.0 API. Bump SENZING_VERSION when a newer build promotes to production
+# (flags/error tables regenerate from the installed JSON at configure time, so
+# no source change is needed for a version bump).
 #
 # Install method & sources (verified via the Senzing MCP sdk_guide
 # topic=install, platform=linux_apt; package ownership confirmed via dpkg -S on a
@@ -35,17 +33,23 @@
 
 name: CI
 
+# v5-multi-repo binds the v5 session C API (libSzEnvironment.h, libSzSession.h),
+# which no published Senzing runtime ships yet, so this job runs only for main
+# (as on the Rust SDK's v5 branch). v5 changes are verified locally against a
+# G2 V5 dist (-DSZ_NATIVE_ROOT=...) before merge.
 on:
   push:
+    branches: [main]
   pull_request:
+    branches: [main]
 
 jobs:
   build-and-test:
-    name: Build & real-engine tests (Senzing 4.3.x)
+    name: Build & real-engine tests
     runs-on: ubuntu-latest
 
     env:
-      SENZING_VERSION: "4.3.3"
+      SENZING_VERSION: "4.5.0"
       SENZING_ACCEPT_EULA: "I_ACCEPT_THE_SENZING_EULA"
       SENZING_REPO_DEB: "senzingrepo_2.0.1-1_all.deb"
       SENZING_REPO_URL: "https://senzing-production-apt.s3.amazonaws.com"
@@ -54,7 +58,7 @@ jobs:
 
     steps:
       - name: Checkout (with submodules for the nlohmann/json test dependency)
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
 
@@ -76,6 +80,8 @@ jobs:
           # explicitly through to the package postinst -- otherwise it blocks
           # waiting for EULA acceptance and the job hangs. Pass DEBIAN_FRONTEND
           # too so debconf never prompts.
+          # senzingsdk-setup 4.5.0 Depends only on senzingsdk-runtime (= same
+          # version), so no senzingsdk-tools pin is needed (4.3.x required one).
           sudo SENZING_ACCEPT_EULA="${SENZING_ACCEPT_EULA}" \
                DEBIAN_FRONTEND=noninteractive \
                apt-get install -y --no-install-recommends \
@@ -84,6 +90,7 @@ jobs:
           # Fail loudly now if any path the build/tests depend on is missing.
           test -f /opt/senzing/er/lib/libSz.so
           test -d /opt/senzing/er/sdk/c
+          test -f /opt/senzing/er/sdk/c/libSzLogging.h
           test -f /opt/senzing/er/sdk/szflags.json
           test -d /etc/opt/senzing
           test -d /opt/senzing/data

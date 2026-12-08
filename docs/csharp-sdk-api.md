@@ -56,6 +56,70 @@ SzEnvironment env = SzCoreEnvironment.NewBuilder()
     .Build();
 ```
 
+## `SzLogging` — this API LEADS C# (no C# equivalent yet)
+
+`sz-sdk-csharp@4.3.0` has **no** logging API. The C++ `SzLogging` binds the native
+`libSzLogging.h` API first shipped in **Senzing 4.5.0** and is ported from the **Rust SDK
+v4.5.0** (`src/logging.rs`, `src/core/logging.rs`, `src/traits.rs`), which is the reference
+design; the names below are the C#-style PascalCase spelling of that design so the eventual
+C# (and Java/Python) ports can match it name-for-name. Until C# ships it, this section — not
+the C# source — is the contract. Accessor on the environment (C++ addition, not in C# 4.3.0):
+
+```
+SzLogging& GetLogging();   // no liveness check; works before init and after Destroy()
+```
+
+Interface (`senzing::sdk::SzLogging`, header `SzLogging.hpp`):
+
+```
+unique_ptr<SzLogRegistration> RegisterCallback(SzLogCallbackOptions options, SzLogCallback callback);
+unique_ptr<SzLogRegistration> RegisterThreadLocalCallback(SzLogCallbackOptions options, SzLogCallback callback); // SZ-FUTURE
+void        SetDefaultCallback(SzLogCallbackOptions options, SzLogCallback callback);
+void        SetDefaultOutput(SzLogOutput output);
+[[nodiscard]] SzLogOutput GetDefaultOutput();    // SZ-FUTURE
+void        SetDefaultFormat(SzLogFormat format);
+[[nodiscard]] SzLogFormat GetDefaultFormat();    // SZ-FUTURE
+void        SetDefaultLogLevel(SzLogLevel level);
+[[nodiscard]] SzLogLevel GetDefaultLogLevel();   // SZ-FUTURE
+[[nodiscard]] SzLogLevel GetEffectiveLogLevel();
+SzLogCapture CaptureThreadLogs(SzLogCallbackOptions options);   // non-virtual helper; SZ-FUTURE
+```
+
+Supporting types: `SzLogLevel` (`Trace`..`Critical`, `Off`; native values 0-6), `SzLogFormat`
+(`Legacy`, `Jsonl`, `Bare`, `Default`), `SzLogOutput` (`Stderr()`, `Stdout()`, `File(path)`,
+`AppendFile(path)` SZ-FUTURE, `Null()`, `Callback()` get-only; `OutputType()`, `Path()`,
+`IsAppend()`), `SzLogCallbackOptions` (implicit from `SzLogLevel`; default format **Bare**;
+`WithFormat`; `MinLevel()`, `Format()`), `SzLogRecord` (borrowed view valid only inside the
+callback; `Level()`, `Module()`, `ThreadHash()`, `Message()`, `RawModule()`,
+`Timestamp()`/`TimestampNs()`/`ThreadID()` = `nullopt` on 4.5.0, `ToEntry()`; `operator<<`
+streams the message), `SzLogEntry` (owned copy; `operator<<` streams the message),
+`SzLogCallback` (`std::function<void(const SzLogRecord&)>`), `SzLogRegistration` (RAII:
+destruction unregisters; `SetLevel`/`Level()` SZ-FUTURE, `Unregister`, `Leak`), `SzLogCapture`
+(`Finish`), and `ToString` / `ParseSzLogLevel` / `ParseSzLogFormat`.
+
+Accessor naming: value accessors on these types are **property-style** (`Level()`, not
+`GetLevel()`), because they map to C# properties (`record.Level`), matching this SDK's own
+precedent `SzException::ErrorCode()` (C# `ErrorCode` property). It also avoids the Win32
+`GetMessage` macro. Methods that act or mirror real methods (`SetLevel`, `RegisterCallback`,
+`SetDefault*`, `GetDefault*`, `GetEffectiveLogLevel`) keep method names. Renamed in 4.5.0-2
+(4.5.0-1 shipped `Get*` accessors).
+
+Rust → C++ mapping notes: Rust's `SzLoggingExt` closure helpers (`register`, `set_default`,
+`register_thread_local`) collapse into the methods above because `std::function` accepts any
+callable and `SzLogCallbackOptions` converts from `SzLogLevel`; `SzError::Configuration` →
+`SzConfigurationException`, `BadInput` → `SzBadInputException`, `Unrecoverable` →
+`SzUnrecoverableException`, `Unknown` → `SzException` (native status/level returns: `-1`/`-2` →
+`SzBadInputException`, `-3` → `SzUnrecoverableException`, other → `SzException`, as Rust's
+`status_error` / `level_from_native`); Rust panics → C++ exceptions (caught at the
+native boundary and discarded). Rust's optional `log`-crate forwarding has no C++ counterpart.
+
+Rules (identical to Rust): all state is native; on 4.5.0 change registrations / default
+callback / output / format only while no engine threads run (before first init or after
+`Destroy()`), while level set/get is safe any time; a replaced default callback and a
+registration destroyed inside a callback are leaked (4.5.0 has no release hook); the
+Senzing >= 4.5.1 / 4.6.0 features above throw `SzConfigurationException` naming the native
+function.
+
 ## `SzProduct`
 
 ```
