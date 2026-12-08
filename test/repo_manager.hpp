@@ -102,7 +102,6 @@ inline int64_t BootstrapDefaultConfig(
     auto env = senzing::sdk::core::SzCoreEnvironment::NewBuilder()
                    .InstanceName(instanceName)
                    .Settings(settings)
-                   .VerboseLogging(false)
                    .Build();
     auto& configMgr = env->GetConfigManager();
     std::unique_ptr<senzing::sdk::SzConfig> config = configMgr.CreateConfig();

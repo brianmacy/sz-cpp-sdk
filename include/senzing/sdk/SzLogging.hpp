@@ -34,19 +34,19 @@
 // THE SENZING 4.5.0 USAGE RULE (documented, not enforced)
 //   Change registrations, the default callback, the default output or the
 //   default format ONLY while no engine threads are running: before the first
-//   engine initialization (the first GetEngine()/GetDiagnostic(), which run
-//   Sz_init) or after SzEnvironment::Destroy(). SetDefaultLogLevel and
+//   engine initialization (Build(), which runs SzEnvironment_init) or after
+//   SzEnvironment::Destroy(). SetDefaultLogLevel and
 //   GetEffectiveLogLevel are safe at any time. Joining your own worker threads
 //   is not enough: engine initialization starts Senzing's lock-watcher thread,
 //   which logs on its own until Destroy(). Why: in 4.5.0 these calls rebuild
 //   native's sink list without synchronizing with threads that are logging. The
 //   full concurrency guarantees need the GDEV-4960 native fix.
 //
-// VerboseLogging AND ENGINE INITIALIZATION
-//   Each component initialization (Sz_init and the other *_init calls)
-//   re-applies the environment's VerboseLogging to the default output (level
-//   TRACE or ERROR, format Legacy) UNLESS the application configured logging
-//   first. SetDefaultLogLevel, SetDefaultFormat and SetDefaultCallback count as
+// ENGINE INITIALIZATION
+//   Each initialization (SzEnvironment_init and the process-level *_init
+//   calls) applies level ERROR, format Legacy to the default output UNLESS the
+//   application configured logging first (v5 init has no verbose flag,
+//   GDEV-5157). SetDefaultLogLevel, SetDefaultFormat and SetDefaultCallback count as
 //   configuration (native keeps their settings from then on); SetDefaultOutput
 //   and RegisterCallback do not. Registered callbacks keep their own level and
 //   format either way.
@@ -720,7 +720,7 @@ public:
 
     /// Sets the default output's format (SzLogging_setDefaultFormatter).
     /// Registered callbacks keep their own format. Marks native logging as
-    /// user-configured (VerboseLogging no longer changes it).
+    /// user-configured (initialization no longer changes it).
     ///
     /// Throws SzBadInputException for an out-of-range format;
     /// SzConfigurationException when called from inside a log callback.

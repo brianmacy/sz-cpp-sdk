@@ -18,7 +18,7 @@
 #   * Repo bootstrap: the `senzingrepo` package (senzingrepo_2.0.1-1_all.deb from
 #     senzing-production-apt.s3.amazonaws.com) -- the OS-detecting apt configurer.
 #   * senzingsdk-runtime -> libSz.so, native C headers (/opt/senzing/er/sdk/c),
-#     szflags.json + szerrors.json (codegen inputs), /etc/opt/senzing config,
+#     szflags.json (codegen input), /etc/opt/senzing config,
 #     /opt/senzing/data support files, and the rules/resources tree.
 #   * senzingsdk-setup    -> the SQLite schema SQL
 #     (/opt/senzing/er/resources/schema/szcore-schema-sqlite-create.sql) that the
@@ -33,9 +33,15 @@
 
 name: CI
 
+# v5-multi-repo binds the v5 session C API (libSzEnvironment.h, libSzSession.h),
+# which no published Senzing runtime ships yet, so this job runs only for main
+# (as on the Rust SDK's v5 branch). v5 changes are verified locally against a
+# G2 V5 dist (-DSZ_NATIVE_ROOT=...) before merge.
 on:
   push:
+    branches: [main]
   pull_request:
+    branches: [main]
 
 jobs:
   build-and-test:
@@ -86,7 +92,6 @@ jobs:
           test -d /opt/senzing/er/sdk/c
           test -f /opt/senzing/er/sdk/c/libSzLogging.h
           test -f /opt/senzing/er/sdk/szflags.json
-          test -f /opt/senzing/er/sdk/szerrors.json
           test -d /etc/opt/senzing
           test -d /opt/senzing/data
           test -f /opt/senzing/er/resources/schema/szcore-schema-sqlite-create.sql

@@ -161,8 +161,8 @@ private:
 };
 
 /// Silences the default output and resets output, format and level afterwards.
-/// SetDefaultOutput does not count as user configuration (VerboseLogging still
-/// applies); SetDefaultFormat / SetDefaultLogLevel do, for the rest of the
+/// SetDefaultOutput does not count as user configuration (init still applies
+/// ERROR); SetDefaultFormat / SetDefaultLogLevel do, for the rest of the
 /// process.
 void QuietLogging() { Logging().SetDefaultOutput(SzLogOutput::Null()); }
 
@@ -188,35 +188,6 @@ protected:
     void SetUp() override { QuietLogging(); }
     void TearDown() override { ResetLogging(); }
 };
-
-// ---- environment wiring ----
-
-TEST_F(SzCoreLoggingTest, TestGetLoggingBeforeInitAndAfterDestroy) {
-    auto env = SzCoreEnvironment::NewBuilder()
-                   .InstanceName("sz-cpp-logging-env")
-                   .Settings("{}")
-                   .Build();
-    SzLogging& before = env->GetLogging();  // no native init needed
-    EXPECT_EQ(&before, &Logging()) << "one process-wide instance";
-    before.SetDefaultLogLevel(SzLogLevel::Warn);
-    EXPECT_EQ(before.GetEffectiveLogLevel(), SzLogLevel::Warn);
-
-    auto collector = std::make_shared<Collector>();
-    auto registration =
-        before.RegisterCallback(SzLogLevel::Error, Into(collector));
-    env->Destroy();
-
-    // After Destroy: logging still works, and changing registrations is what
-    // the 4.5.0 usage rule allows.
-    SzLogging& after = env->GetLogging();
-    EXPECT_EQ(&after, &before);
-    EmitError("after-destroy");
-    EXPECT_EQ(collector->Messages("after-destroy").size(), 1U)
-        << "registrations outlive Destroy()";
-    registration.reset();
-    after.SetDefaultLogLevel(SzLogLevel::Error);
-    EXPECT_EQ(after.GetEffectiveLogLevel(), SzLogLevel::Error);
-}
 
 // ---- registration ----
 
@@ -841,6 +812,34 @@ protected:
     }
 };
 
+/// GetLogging() is the process-wide instance before init, while the
+/// environment runs and after Destroy(); registrations outlive Destroy(). On v5,
+/// Build() runs the native init, so "before init" is Logging() before Build().
+TEST_F(SzCoreLoggingEngineTest, TestGetLoggingBeforeInitAndAfterDestroy) {
+    SzLogging& before = Logging();  // no native init needed
+    before.SetDefaultLogLevel(SzLogLevel::Warn);
+    EXPECT_EQ(before.GetEffectiveLogLevel(), SzLogLevel::Warn);
+    auto collector = std::make_shared<Collector>();
+    auto registration =
+        before.RegisterCallback(SzLogLevel::Error, Into(collector));
+
+    senzing::sdk::test::BootstrapDefaultConfig(settings_, {"TEST"});
+    auto env = NewEnvironment("sz-cpp-logging-env");
+    EXPECT_EQ(&env->GetLogging(), &before) << "one process-wide instance";
+    env->Destroy();
+
+    // After Destroy: logging still works, and changing registrations is what
+    // the 4.5.0 usage rule allows.
+    SzLogging& after = env->GetLogging();
+    EXPECT_EQ(&after, &before);
+    EmitError("after-destroy");
+    EXPECT_EQ(collector->Messages("after-destroy").size(), 1U)
+        << "registrations outlive Destroy()";
+    registration.reset();
+    after.SetDefaultLogLevel(SzLogLevel::Error);
+    EXPECT_EQ(after.GetEffectiveLogLevel(), SzLogLevel::Error);
+}
+
 /// Register before init, run the engine, destroy, then unregister.
 TEST_F(SzCoreLoggingEngineTest, TestEngineMessagesAcrossInitAndDestroy) {
     auto collector = std::make_shared<Collector>();
@@ -913,44 +912,39 @@ TEST_F(SzCoreLoggingEngineTest, TestConcurrentDeliveryToStableRegistration) {
 }
 
 /// SetDefaultLogLevel before the first initialization is user configuration:
-/// every later component initialization keeps it, even with
-/// VerboseLogging(true) (which would otherwise apply TRACE).
+/// every later component initialization keeps it (init would otherwise apply
+/// ERROR).
 TEST_F(SzCoreLoggingEngineTest, TestDefaultLevelSetBeforeInitSurvivesInit) {
     Logging().SetDefaultLogLevel(SzLogLevel::Warn);
     senzing::sdk::test::BootstrapDefaultConfig(settings_, {"TEST"});
     EXPECT_EQ(Logging().GetEffectiveLogLevel(), SzLogLevel::Warn)
-        << "kept through the config manager's init (VerboseLogging(false))";
+        << "kept through the config manager's init";
     auto env = SzCoreEnvironment::NewBuilder()
                    .InstanceName("sz-cpp-logging-user-level")
                    .Settings(settings_)
-                   .VerboseLogging(true)
                    .Build();
     (void)env->GetEngine();
     EXPECT_EQ(Logging().GetEffectiveLogLevel(), SzLogLevel::Warn)
-        << "kept through Sz_init with VerboseLogging(true)";
+        << "kept through the environment's init";
     env->Destroy();
     EXPECT_EQ(Logging().GetEffectiveLogLevel(), SzLogLevel::Warn);
 }
 
-/// Without user configuration, each component initialization applies the
-/// environment's VerboseLogging to the default output: ERROR for false, TRACE
-/// for true. Needs a process in which nothing configured logging yet.
-TEST_F(SzCoreLoggingEngineTest, TestVerboseLoggingAppliesWithoutUserConfig) {
+/// Without user configuration, initialization applies ERROR to the default
+/// output (v5 SzEnvironment_init has no verbose flag, GDEV-5157). Needs a
+/// process in which nothing configured logging yet.
+TEST_F(SzCoreLoggingEngineTest, TestInitAppliesErrorWithoutUserConfig) {
     if (g_userConfigured) {
         GTEST_SKIP() << "needs a fresh process (CTest runs each test in its "
                         "own); an earlier test configured logging";
     }
     senzing::sdk::test::BootstrapDefaultConfig(settings_, {"TEST"});
     EXPECT_EQ(Logging().GetEffectiveLogLevel(), SzLogLevel::Error)
-        << "VerboseLogging(false) init";
-    auto env = SzCoreEnvironment::NewBuilder()
-                   .InstanceName("sz-cpp-logging-verbose")
-                   .Settings(settings_)
-                   .VerboseLogging(true)
-                   .Build();
+        << "config manager init with no user configuration";
+    auto env = NewEnvironment("sz-cpp-logging-init-default");
     (void)env->GetEngine();
-    EXPECT_EQ(Logging().GetEffectiveLogLevel(), SzLogLevel::Trace)
-        << "VerboseLogging(true) init with no user configuration";
+    EXPECT_EQ(Logging().GetEffectiveLogLevel(), SzLogLevel::Error)
+        << "environment init with no user configuration";
     env->Destroy();
 }
 

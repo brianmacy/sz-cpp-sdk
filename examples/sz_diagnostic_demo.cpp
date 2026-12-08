@@ -39,7 +39,7 @@ int main() {
             R"("PHONE_NUMBER":"702-555-1212"})");
         const std::string entity = engine.GetEntity(
             "TEST", "D1", senzing::sdk::SzEntityIncludeAllFeatures);
-        const std::string key = "\"LIB_FEAT_ID\":";
+        const std::string key = "\"LIB_FEAT_REF\":";
         const auto pos = entity.find(key);
         if (pos != std::string::npos) {
             const int64_t featureID =

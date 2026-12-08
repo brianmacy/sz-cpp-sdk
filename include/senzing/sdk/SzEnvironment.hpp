@@ -41,10 +41,14 @@ public:
     /// Reinitializes the engine/diagnostic with the given configuration ID.
     virtual void Reinitialize(int64_t configID) = 0;
 
-    /// Destroys the environment and all owned subsystems. Idempotent.
+    /// Destroys the environment and all owned subsystems. Idempotent once it
+    /// has succeeded. Throws SzException if the native environment cannot be
+    /// destroyed (SENZ9832: a call was still in flight at the deadline); the
+    /// environment then stays pending -- not destroyed, refusing use -- and
+    /// Destroy() must be called again to finish.
     virtual void Destroy() = 0;
 
-    /// Returns true once Destroy() has been initiated/completed.
+    /// Returns true once Destroy() has completed.
     virtual bool IsDestroyed() = 0;
 
     /// Returns the logging interface: native libSzLogging callbacks, levels,

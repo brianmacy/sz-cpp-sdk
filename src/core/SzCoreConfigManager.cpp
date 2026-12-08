@@ -117,130 +117,91 @@ std::string CreateConfigComment(const std::string& configDefinition) {
 }  // namespace
 
 SzCoreConfigManager::SzCoreConfigManager(SzCoreEnvironment& env) : env_(env) {
-    // Initialize the native SzConfig_* module (used by CreateConfig). The
-    // SzConfigMgr_* module is initialized lazily on first use (mirrors C#).
-    const int64_t returnCode =
-        SzConfig_init(env_.GetInstanceName().c_str(),
-                      env_.GetSettings().c_str(), env_.IsVerboseLogging() ? 1 : 0);
-    CheckReturnCode(returnCode, SzModule::Config);
-    configInitialized_ = true;
+    // The environment initialized the native environment before constructing
+    // the config manager: the in-memory config calls need only that, and the
+    // repository calls run on the environment's session (opened on first use).
 }
 
-void SzCoreConfigManager::EnsureConfigMgrInitialized() {
-    if (configMgrInitialized_) {
-        return;
-    }
-    const int64_t returnCode = SzConfigMgr_init(
-        env_.GetInstanceName().c_str(), env_.GetSettings().c_str(),
-        env_.IsVerboseLogging() ? 1 : 0);
-    CheckReturnCode(returnCode, SzModule::ConfigMgr);
-    configMgrInitialized_ = true;
+namespace {
+
+// Export the in-memory config `handle` (closing it either way) and return its
+// definition.
+std::string ExportAndClose(const SzHandleResult& created) {
+    CheckReturnCode(created.returnCode);
+    const SzStringResult exported = SzConfig_export(created.response);
+    const int64_t closeCode = SzConfig_close(created.response);
+    std::string configDef = TakeResult(exported);
+    CheckReturnCode(closeCode);
+    return configDef;
 }
+
+}  // namespace
 
 std::unique_ptr<SzConfig> SzCoreConfigManager::CreateConfig() {
-    env_.EnsureActive();
+    env_.EnsureEnvironment();
     std::lock_guard<std::mutex> guard(monitor_);
-    SzConfig_create_result createResult = SzConfig_create_helper();
-    CheckReturnCode(createResult.returnCode, SzModule::Config);
-    const uintptr_t handle = createResult.response;
-
-    std::string configDef;
-    {
-        SzConfig_export_result exportResult = SzConfig_export_helper(handle);
-        // Close the handle regardless of the export outcome, then propagate
-        // any export error (mirrors the C# try/finally close).
-        const int64_t closeCode = SzConfig_close_helper(handle);
-        CheckReturnCode(exportResult.returnCode, SzModule::Config);
-        configDef = TakeResponse(exportResult.response);
-        CheckReturnCode(closeCode, SzModule::Config);
-    }
+    std::string configDef = ExportAndClose(SzConfig_create());
     return std::make_unique<SzCoreConfig>(env_, std::move(configDef));
 }
 
 std::unique_ptr<SzConfig> SzCoreConfigManager::CreateConfig(
     const std::string& configDefinition) {
-    env_.EnsureActive();
+    env_.EnsureEnvironment();
     std::lock_guard<std::mutex> guard(monitor_);
-    SzConfig_load_result loadResult =
-        SzConfig_load_helper(configDefinition.c_str());
-    CheckReturnCode(loadResult.returnCode, SzModule::Config);
-    const uintptr_t handle = reinterpret_cast<uintptr_t>(loadResult.response);
-
-    std::string configDef;
-    {
-        SzConfig_export_result exportResult = SzConfig_export_helper(handle);
-        const int64_t closeCode = SzConfig_close_helper(handle);
-        CheckReturnCode(exportResult.returnCode, SzModule::Config);
-        configDef = TakeResponse(exportResult.response);
-        CheckReturnCode(closeCode, SzModule::Config);
-    }
+    std::string configDef =
+        ExportAndClose(SzConfig_load(configDefinition.c_str()));
     return std::make_unique<SzCoreConfig>(env_, std::move(configDef));
 }
 
 std::unique_ptr<SzConfig> SzCoreConfigManager::CreateConfig(int64_t configID) {
-    env_.EnsureActive();
+    const SzSessionHandle session = env_.SessionHandle();
     std::lock_guard<std::mutex> guard(monitor_);
-    EnsureConfigMgrInitialized();
-    SzConfigMgr_getConfig_result result = SzConfigMgr_getConfig_helper(configID);
-    CheckReturnCode(result.returnCode, SzModule::ConfigMgr);
-    std::string configDef = TakeResponse(result.response);
+    std::string configDef = TakeResult(SzConfigManager_getConfig(session, configID));
     return std::make_unique<SzCoreConfig>(env_, std::move(configDef));
 }
 
 int64_t SzCoreConfigManager::RegisterConfig(const std::string& configDefinition,
                                             const std::string& configComment) {
-    env_.EnsureActive();
+    const SzSessionHandle session = env_.SessionHandle();
     std::lock_guard<std::mutex> guard(monitor_);
-    EnsureConfigMgrInitialized();
-    SzConfigMgr_registerConfig_result result = SzConfigMgr_registerConfig_helper(
-        configDefinition.c_str(), configComment.c_str());
-    CheckReturnCode(result.returnCode, SzModule::ConfigMgr);
-    return result.configID;
+    const SzInt64Result result = SzConfigManager_registerConfig(
+        session, configDefinition.c_str(), configComment.c_str());
+    CheckReturnCode(result.returnCode);
+    return result.response;
 }
 
 int64_t SzCoreConfigManager::RegisterConfig(
     const std::string& configDefinition) {
-    // Auto-generate the comment, then delegate to the two-arg overload.
     return RegisterConfig(configDefinition,
                           CreateConfigComment(configDefinition));
 }
 
 std::string SzCoreConfigManager::GetConfigRegistry() {
-    env_.EnsureActive();
+    const SzSessionHandle session = env_.SessionHandle();
     std::lock_guard<std::mutex> guard(monitor_);
-    EnsureConfigMgrInitialized();
-    SzConfigMgr_getConfigRegistry_result result =
-        SzConfigMgr_getConfigRegistry_helper();
-    CheckReturnCode(result.returnCode, SzModule::ConfigMgr);
-    return TakeResponse(result.response);
+    return TakeResult(SzConfigManager_getConfigRegistry(session));
 }
 
 int64_t SzCoreConfigManager::GetDefaultConfigID() {
-    env_.EnsureActive();
+    const SzSessionHandle session = env_.SessionHandle();
     std::lock_guard<std::mutex> guard(monitor_);
-    EnsureConfigMgrInitialized();
-    SzConfigMgr_getDefaultConfigID_result result =
-        SzConfigMgr_getDefaultConfigID_helper();
-    CheckReturnCode(result.returnCode, SzModule::ConfigMgr);
-    return result.configID;
+    const SzInt64Result result = SzConfigManager_getDefaultConfigID(session);
+    CheckReturnCode(result.returnCode);
+    return result.response;
 }
 
 void SzCoreConfigManager::ReplaceDefaultConfigID(int64_t currentDefaultConfigID,
                                                  int64_t newDefaultConfigID) {
-    env_.EnsureActive();
+    const SzSessionHandle session = env_.SessionHandle();
     std::lock_guard<std::mutex> guard(monitor_);
-    EnsureConfigMgrInitialized();
-    const int64_t returnCode = SzConfigMgr_replaceDefaultConfigID(
-        currentDefaultConfigID, newDefaultConfigID);
-    CheckReturnCode(returnCode, SzModule::ConfigMgr);
+    CheckReturnCode(SzConfigManager_replaceDefaultConfigID(
+        session, currentDefaultConfigID, newDefaultConfigID));
 }
 
 void SzCoreConfigManager::SetDefaultConfigID(int64_t configID) {
-    env_.EnsureActive();
+    const SzSessionHandle session = env_.SessionHandle();
     std::lock_guard<std::mutex> guard(monitor_);
-    EnsureConfigMgrInitialized();
-    const int64_t returnCode = SzConfigMgr_setDefaultConfigID(configID);
-    CheckReturnCode(returnCode, SzModule::ConfigMgr);
+    CheckReturnCode(SzConfigManager_setDefaultConfigID(session, configID));
 }
 
 int64_t SzCoreConfigManager::SetDefaultConfig(
@@ -259,17 +220,8 @@ int64_t SzCoreConfigManager::SetDefaultConfig(
 
 void SzCoreConfigManager::Destroy() {
     std::lock_guard<std::mutex> guard(monitor_);
-    if (destroyed_) {
-        return;
-    }
-    if (configMgrInitialized_) {
-        SzConfigMgr_destroy();
-        configMgrInitialized_ = false;
-    }
-    if (configInitialized_) {
-        SzConfig_destroy();
-        configInitialized_ = false;
-    }
+    // The session and environment (ended by the environment's Destroy) own
+    // every native resource: nothing to release here.
     destroyed_ = true;
 }
 

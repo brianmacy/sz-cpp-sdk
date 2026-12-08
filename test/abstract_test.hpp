@@ -109,7 +109,6 @@ protected:
         return senzing::sdk::core::SzCoreEnvironment::NewBuilder()
             .InstanceName(GetInstanceName(suffix))
             .Settings(s_settings)
-            .VerboseLogging(false)
             .Build();
     }
 

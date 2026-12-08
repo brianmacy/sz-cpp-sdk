@@ -28,8 +28,11 @@ library binds its stable C ABI and presents the C# SDK's object model.
   `include/senzing/sdk/core/`.
 
 `SzFlags.hpp` is generated at build time from the installed `szflags.json`, and
-the native error-code → exception mapping is generated from `szerrors.json`, so
-no flag or error data is hardcoded.
+the native error-code → exception mapping asks libSz at runtime for each code's
+category (`SzError_getCategory`) and each category's parent
+(`SzError_getCategories`, `libSzError.h`), so no flag or error data is
+hardcoded: a category the engine adds later maps to its nearest ancestor's
+exception class.
 
 ## Prerequisites
 
@@ -39,7 +42,7 @@ no flag or error data is hardcoded.
   clear message if that header is missing. The build expects:
   - native C headers (including `libSzLogging.h`) at `/opt/senzing/er/sdk/c`
   - the native library at `/opt/senzing/er/lib/libSz.so`
-  - `szflags.json` / `szerrors.json` at `/opt/senzing/er/sdk/`
+  - `szflags.json` at `/opt/senzing/er/sdk/`
   These paths are overridable via the `SZ_NATIVE_ROOT` / `SZ_NATIVE_*` CMake
   cache variables.
 - A C++20 compiler (g++ 13+ / clang), CMake 3.20+, Ninja, and Python 3 (used by
@@ -118,7 +121,6 @@ int main() {
     auto env = SzCoreEnvironment::NewBuilder()
                    .InstanceName("my-app")
                    .Settings(std::getenv("SENZING_ENGINE_CONFIGURATION_JSON"))
-                   .VerboseLogging(false)
                    .Build();
     try {
         std::cout << env->GetProduct().GetVersion() << "\n";
@@ -285,12 +287,12 @@ variables at them *before* `add_subdirectory`:
 set(SZ_NATIVE_INCLUDE "${MY_ENGINE_DIR}/sdk/c"            CACHE PATH "" FORCE)
 set(SZ_NATIVE_LIB     "$<TARGET_FILE:my_libSz>"           CACHE FILEPATH "" FORCE)
 set(SZ_FLAGS_JSON     "${MY_ENGINE_DIR}/sdk/szflags.json" CACHE FILEPATH "" FORCE)
-set(SZ_ERRORS_JSON    "${MY_ENGINE_DIR}/sdk/szerrors.json" CACHE FILEPATH "" FORCE)
 add_subdirectory(third_party/sz-cpp-sdk)
 ```
 
-The flag constants and error map are regenerated from *your* `szflags.json` /
-`szerrors.json`, so the SDK stays in lockstep with the engine you built. Reuse
+The flag constants are regenerated from *your* `szflags.json`, and the error
+categories come from *your* libSz at runtime, so the SDK stays in lockstep with
+the engine you built. Reuse
 the `sz_cpp_sdk` target and its codegen directly rather than re-implementing them.
 
 ### `FetchContent`

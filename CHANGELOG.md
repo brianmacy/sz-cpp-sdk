@@ -12,6 +12,51 @@ used `4.3.0` for the mirrored C# SDK API version instead.
 
 ## [Unreleased]
 
+### Removed
+
+- `SzCoreEnvironment::Builder::VerboseLogging` and `SzCoreEnvironment::IsVerboseLogging`
+  (G2 GDEV-5157): V5 `SzEnvironment_init` has no verbose parameter; logging is
+  set through SzLogging (`SzLogging_setLogLevel`). Needs a libSz built at or
+  after GDEV-5157.
+
+### Changed
+
+- The native error-code → exception mapping asks libSz for the code's category
+  name at runtime (`SzError_getCategory`, `libSzError.h`) and throws the
+  `SzException` subclass of that name, else of its nearest ancestor category
+  (`SzError_getCategories`). `tools/gen_errors.py`, the generated
+  `sz_error_map.inc` and the `SZ_ERRORS_JSON` CMake variable are removed. The
+  v5 session codes now throw `SzRetryableException` (9819, 9832, 9833) or
+  `SzUnrecoverableException` (9824) instead of the base `SzException`.
+  `SzExceptionMapperTest` fails unless every category libSz lists has a class
+  of its own name, or an entry in
+  `test/data/error_categories_mapped_by_parent.yaml` naming the ancestor it
+  maps to (today the six session categories).
+- The process-level config, diagnostic and product calls use the plain v5
+  names (`SzConfig_create`, ...): libSz dropped the `_V5` suffix.
+- SzLogging (from 4.5.0-x) on v5: initialization applies level ERROR, format
+  Legacy to the default output unless the application configured logging first
+  (no `VerboseLogging`); `TestVerboseLoggingAppliesWithoutUserConfig` is now
+  `TestInitAppliesErrorWithoutUserConfig`.
+- Tests follow v5 output: entity and `GetFeature` JSON name the feature
+  reference `LIB_FEAT_REF` (v4: `LIB_FEAT_ID`), and `AddRecord` with default
+  flags returns an empty response. `CMakeLists.txt` closes the sz_cpp_sdk
+  include-directories call again (dropped with `sz_error_map.inc`).
+- CI runs only for `main`: no published Senzing runtime ships the v5 session C
+  API yet, so v5 changes are verified against a G2 V5 build before merge.
+
+- The native layer runs on the Senzing v5 session-handle C API: an
+  `SzCoreEnvironment` holds one native environment and one session, every
+  engine, config-manager and diagnostic call runs on that session, and
+  `Destroy()` closes the session, then destroys the environment.
+  `PurgeRepository()` passes the repository's `repositoryId`.
+- `Build()` initializes the native environment and opens the session, so a
+  misconfiguration fails `Build()` rather than the first call.
+- `Destroy()` throws `SzException` when the native environment cannot be
+  destroyed (SENZ9832: a call was still in flight at the deadline). The
+  environment then stays pending -- not `IsDestroyed()`, refusing use, still the
+  active instance -- until `Destroy()` is called again.
+
 ## [4.5.0-2] - 2026-11-22
 
 SzLogging review fixes (still Senzing 4.5.0 minimum).

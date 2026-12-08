@@ -1,13 +1,11 @@
 // SzCoreEngine.hpp -- native-backed SzEngine implementation.
 //
-// Ports core/SzCoreEngine.cs. Owns the native engine (`Sz_*`) module,
-// initialized with the owning environment's settings. Constructed and
-// lifecycle-managed by SzCoreEnvironment (obtain via GetEngine).
+// Ports core/SzCoreEngine.cs. Runs the v5 engine calls (`SzEngine_*`) on the
+// owning environment's session. Constructed and lifecycle-managed by
+// SzCoreEnvironment (obtain via GetEngine).
 //
-// Flag handling mirrors the C# SDK: the SzWithInfo bit is an SDK-level flag and
-// is masked out of the value passed to the native helpers (SdkFlagMask). Every
-// SDK method always passes flags, so the highest native variant carrying all
-// args (the `_V2`/`_V3`/`*WithInfo_helper` forms) is the one called.
+// Flags pass through whole: SZ_WITH_INFO is a v5 C API flag (the engine builds
+// an info document only when it is set).
 #ifndef SENZING_SDK_CORE_SZCOREENGINE_HPP
 #define SENZING_SDK_CORE_SZCOREENGINE_HPP
 

@@ -50,13 +50,10 @@ TEST_F(SzCoreEngineWriteTest, TestAddRecord) {
         engine.AddRecord(kDataSource, "R1", kRecord1, senzing::sdk::SzWithInfo);
     EXPECT_NE(info.find("AFFECTED_ENTITIES"), std::string::npos)
         << "add-with-info missing AFFECTED_ENTITIES: " << info;
-    // A fresh record added with default flags also reports the affected entities.
-    // (AddRecord mutates state, so the default-vs-explicit-default equivalence the
-    // C# uses via the native API cannot re-add the same record; we assert the
-    // default-flag result shape instead.)
+    // A fresh record added with default flags (SzAddRecordDefaultFlags =
+    // SZ_NO_FLAGS) returns no info: v5 libSz returns an empty response.
     const std::string def = engine.AddRecord(kDataSource, "R2", kRecord2);
-    EXPECT_NE(def.find("AFFECTED_ENTITIES"), std::string::npos)
-        << "default add missing AFFECTED_ENTITIES: " << def;
+    EXPECT_TRUE(def.empty()) << "default add returned info: " << def;
     env->Destroy();
 }
 

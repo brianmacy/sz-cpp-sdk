@@ -3,7 +3,7 @@
 // C#-faithful AbstractTest base.
 //
 // The shared per-suite repository is prepared once by adding a single record
-// (TEST/ABC123) and extracting its feature library IDs (LIB_FEAT_ID) from the
+// (TEST/ABC123) and extracting its feature references (LIB_FEAT_REF) from the
 // resolved entity, mirroring the C# OneTimeSetUp. TestGetFeature then exercises
 // SzDiagnostic.GetFeature against every extracted feature.
 //
@@ -64,13 +64,12 @@ protected:
     static inline std::vector<std::pair<int64_t, nlohmann::json>> s_features;
 
 public:
-    // Adds the test record and extracts its feature library IDs (mirrors the C#
+    // Adds the test record and extracts its feature references (LIB_FEAT_REF; mirrors the C#
     // OneTimeSetUp feature-map construction).
     static void PrepareRepository() {
         auto env = senzing::sdk::core::SzCoreEnvironment::NewBuilder()
                        .InstanceName(GetInstanceName("prepare"))
                        .Settings(GetRepoSettings())
-                       .VerboseLogging(false)
                        .Build();
         SzEngine& engine = env->GetEngine();
 
@@ -88,9 +87,9 @@ public:
             for (const auto& [featureName, featureArr] :
                  resolved.at("FEATURES").items()) {
                 for (const auto& feature : featureArr) {
-                    if (feature.contains("LIB_FEAT_ID")) {
+                    if (feature.contains("LIB_FEAT_REF")) {
                         s_features.emplace_back(
-                            feature.at("LIB_FEAT_ID").get<int64_t>(), feature);
+                            feature.at("LIB_FEAT_REF").get<int64_t>(), feature);
                     }
                 }
             }
@@ -118,7 +117,8 @@ TEST_F(SzCoreDiagnosticTest, TestCheckDatastorePerformance) {
 }
 
 // Mirrors C# TestGetFeature (TestCaseSource over the extracted features): for
-// each feature, GetFeature(featureID) must return JSON whose LIB_FEAT_ID matches.
+// each feature, GetFeature(featureID) must return JSON whose LIB_FEAT_REF
+// matches (v5 names the feature reference LIB_FEAT_REF; v4 said LIB_FEAT_ID).
 TEST_F(SzCoreDiagnosticTest, TestGetFeature) {
     ASSERT_FALSE(s_features.empty())
         << "No features were extracted during repository preparation";
@@ -127,9 +127,9 @@ TEST_F(SzCoreDiagnosticTest, TestGetFeature) {
     for (const auto& [featureID, expected] : s_features) {
         const std::string actual = diagnostic.GetFeature(featureID);
         const nlohmann::json actualObj = ParseJsonObject(actual);
-        ASSERT_TRUE(actualObj.contains("LIB_FEAT_ID"))
-            << "GetFeature result missing LIB_FEAT_ID: " << actual;
-        EXPECT_EQ(actualObj.at("LIB_FEAT_ID").get<int64_t>(), featureID)
+        ASSERT_TRUE(actualObj.contains("LIB_FEAT_REF"))
+            << "GetFeature result missing LIB_FEAT_REF: " << actual;
+        EXPECT_EQ(actualObj.at("LIB_FEAT_REF").get<int64_t>(), featureID)
             << "Feature ID does not match what is expected";
     }
     env->Destroy();

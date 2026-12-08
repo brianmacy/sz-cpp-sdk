@@ -92,7 +92,6 @@ C# constructs the environment via a fluent builder and never `new`s the core typ
 SzEnvironment env = SzCoreEnvironment.NewBuilder()
                                      .InstanceName(instanceName)
                                      .Settings(settings)
-                                     .VerboseLogging(false)
                                      .Build();
 SzEngine engine = env.GetEngine();
 ...
@@ -101,7 +100,8 @@ env.Destroy();   // when done, often in a finally block
 
 C++ target: `senzing::sdk::core::SzCoreEnvironment::NewBuilder()...Build()` returning a handle to the
 `senzing::sdk::SzEnvironment` interface. **Verified** builder options to mirror: `NewBuilder()`,
-`InstanceName(string)`, `Settings(string)`, `VerboseLogging(bool)`, `Build()`. Any additional option
+`InstanceName(string)`, `Settings(string)`, `Build()` (V5 drops C#'s `VerboseLogging(bool)`: logging is set through
+SzLogging, G2 GDEV-5157). Any additional option
 (e.g. specifying an active config id at build time, which the Java builder exposes) is **not yet
 confirmed for C#** — verify against `SzCoreEnvironment.Builder` via the MCP before adding it. The
 environment is effectively a per-process singleton — **one factory per process**; `Destroy()` tears
@@ -210,10 +210,11 @@ LD_LIBRARY_PATH=/opt/senzing/er/lib ctest --test-dir build -R <TestName>        
   SQLite file from the shipped schema SQL with the `sqlite3` CLI (`test/repo_manager.hpp`), builds the settings JSON, and bootstraps a default
   config via this SDK (`CreateConfig` → `RegisterConfig` → `SetDefaultConfigID`). Never simulate or
   hand-fabricate entity-resolution results.
-- **Flags & error mapping are generated at configure time** (`tools/gen_flags.py` from
-  `/opt/senzing/er/sdk/szflags.json` → `SzFlags.hpp`; `tools/gen_errors.py` from `szerrors.json`) —
-  no hardcoded flag values or error tables. They re-generate against whatever Senzing version is
-  installed.
+- **Flags are generated at configure time** (`tools/gen_flags.py` from
+  `/opt/senzing/er/sdk/szflags.json` → `SzFlags.hpp`); **error mapping asks libSz at runtime**
+  (`SzError_getCategory` / `SzError_getCategories`, `libSzError.h`: a category maps to the
+  `SzException` subclass of its name, else its nearest ancestor's) — no hardcoded flag values or
+  error tables.
 - Examples: `examples/*.cpp` build to `build/sz_*`; run with `SENZING_ENGINE_CONFIGURATION_JSON` set
   and `LD_LIBRARY_PATH=/opt/senzing/er/lib` (see `examples/README.md`).
 - Consume downstream via `add_subdirectory`/`FetchContent`, or installed `find_package(SzCppSdk)` →
