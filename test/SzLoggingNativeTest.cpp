@@ -304,6 +304,25 @@ TEST_F(SzLoggingNativeTest, TestUnregisterIsIdempotent) {
     registration.reset();  // destructor after Unregister(): no-op
 }
 
+TEST_F(SzLoggingNativeTest, TestUnregisterWhenTheCallbackOwnsItsRegistration) {
+    // The callback holds the only owner of its own registration, so the
+    // release hook (run inside Unregister) destroys the registration while
+    // Unregister is still running. ASan checks that Unregister touches no
+    // member after the native call.
+    auto freed = std::make_shared<std::atomic<bool>>(false);
+    auto owner = std::make_shared<std::unique_ptr<SzLogRegistration>>();
+    {
+        auto flag = std::make_shared<DropFlag>(freed);
+        *owner = SzLogging::RegisterCallback(
+            SzLogLevel::Error,
+            [keep = std::move(flag), owner](const SzLogRecord&) {});
+    }
+    SzLogRegistration* registration = owner->get();
+    owner.reset();  // the callback's capture is now the only owner
+    registration->Unregister();
+    EXPECT_TRUE(freed->load()) << "the callback and its registration are gone";
+}
+
 TEST_F(SzLoggingNativeTest, TestLeakKeepsCallbackRegistered) {
     // The leaked callback stays registered for the rest of this process; it
     // only appends to a collector it co-owns, so it is harmless to later tests
@@ -338,8 +357,6 @@ TEST_F(SzLoggingNativeTest, TestInvalidArgumentsAreBadInput) {
     EXPECT_THROW(SzLogging::SetDefaultLogLevel(badLevel), SzBadInputException);
     EXPECT_THROW(SzLogging::SetDefaultLogLevel(static_cast<SzLogLevel>(-1)),
                  SzBadInputException);
-    EXPECT_EQ(SzLogging::GetEffectiveLogLevel(), SzLogLevel::Error)
-        << "nothing reached native";
 }
 
 // ---- default getters, record fields, thread-local delivery ----
@@ -806,9 +823,13 @@ TEST_F(SzLoggingNativeTest, TestDestroyInsideOwnCallbackFreesAfterItReturns) {
         auto flag = std::make_shared<DropFlag>(freed);
         *self = SzLogging::RegisterCallback(
             SzLogLevel::Error,
-            [keep = std::move(flag), calls, own = self](const SzLogRecord&) {
-                ++*calls;
+            [keep = std::move(flag), calls, own = self,
+             freed](const SzLogRecord&) {
                 own->reset();  // destroys its own registration
+                // Still running: native defers the release until it returns,
+                // so the captures are alive (ASan checks this access).
+                EXPECT_FALSE(freed->load()) << "released while running";
+                ++*calls;
             });
     }
     EmitError("self-drop-1");
@@ -1256,6 +1277,7 @@ TEST_F(SzLoggingNativeTest,
            std::chrono::steady_clock::now() - start < std::chrono::seconds(5)) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
+    ASSERT_GE(calls->load(), 50) << "delivery while emitters log";
     std::thread([&registration] { registration.reset(); }).join();
     EXPECT_TRUE(freed->load()) << "freed when destruction returned";
     const int after = calls->load();

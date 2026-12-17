@@ -85,9 +85,10 @@
 //     invocations in flight on other threads, and destroys the std::function
 //     before the destructor returns.
 //   - Destroying a registration INSIDE a callback (its own or another's)
-//     deactivates it at once, so it is not called again, and returns without
-//     waiting; native destroys the std::function when the last in-flight
-//     invocation returns, on the thread that finishes it.
+//     deactivates it at once, so no invocation that starts afterwards calls
+//     it, and returns without waiting: invocations already running on other
+//     threads may still finish, and native destroys the std::function when the
+//     last of them returns, on the thread that finishes it.
 //   - A default callback (SetDefaultCallback) is destroyed when it is replaced
 //     (by another default callback or by SetDefaultOutput), on the same terms.
 //   - During process exit native refuses to unregister: the std::function is
@@ -570,7 +571,8 @@ using SzLogCallback = std::function<void(const SzLogRecord&)>;
 ///   which waits for invocations in flight and destroys the std::function
 ///   before it returns.
 /// - Inside a callback (its own or another's), the destructor deactivates the
-///   callback (it is not called again) and returns without waiting; native
+///   callback (no invocation starting afterwards calls it; ones already running
+///   elsewhere may finish) and returns without waiting; native
 ///   destroys the std::function when the last in-flight invocation returns (see
 ///   CALLBACK LIFETIME at the top of this header).
 ///

@@ -64,13 +64,14 @@ public:
     SzCoreLogRegistration& operator=(SzCoreLogRegistration&&) = delete;
 
     void SetLevel(SzLogLevel minLevel) override {
-        // A released registration passes a null handle: native returns -1.
+        RequireRegistered("SetLevel");
         CheckLogStatus(
             SzLogging_setCallbackLevel(handle_, static_cast<int>(minLevel)),
             "SzLogging_setCallbackLevel");
     }
 
     [[nodiscard]] SzLogLevel Level() override {
+        RequireRegistered("Level");
         return detail::LogLevelFromNative(SzLogging_getCallbackLevel(handle_),
                                           "SzLogging_getCallbackLevel");
     }
@@ -92,21 +93,30 @@ public:
     }
 
 private:
+    void RequireRegistered(const char* operation) const {
+        if (handle_ == nullptr) {
+            throw SzBadInputException(
+                std::string{"SzLogRegistration::"} + operation +
+                ": the registration was unregistered or leaked");
+        }
+    }
+
     /// Deactivates the slot and unregisters; native then releases the slot
     /// (before this returns, outside any callback; when the last in-flight
-    /// invocation returns, inside one). The slot is not touched after the
-    /// unregister call.
+    /// invocation returns, inside one). Neither member is touched after the
+    /// unregister call: the release hook can destroy this registration itself
+    /// (a callback that captured its own registration's only owner).
     void Release() noexcept {
-        if (slot_ == nullptr) {
+        CallbackSlot* slot = std::exchange(slot_, nullptr);
+        void* handle = std::exchange(handle_, nullptr);
+        if (slot == nullptr) {
             return;
         }
-        slot_->active.store(false, std::memory_order_release);
+        slot->active.store(false, std::memory_order_release);
         // An accepted handle, unregistered exactly once: -1 cannot happen; on
         // -3 (process exit) native keeps the registration and leaks the slot,
         // which is all that is left to do then.
-        static_cast<void>(SzLogging_unregisterCallback(handle_));
-        slot_ = nullptr;
-        handle_ = nullptr;
+        static_cast<void>(SzLogging_unregisterCallback(handle));
     }
 
     void* handle_{nullptr};

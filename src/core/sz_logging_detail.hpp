@@ -22,9 +22,9 @@ namespace senzing::sdk::core::detail {
 
 /// What native holds as one registration's `user_data`: the callback and
 /// whether it may still be called. `active` is cleared when the registration is
-/// destroyed, so the callback is not called again even by an invocation native
-/// had already started on another thread. Native frees the slot through
-/// ReleaseLogSlot, exactly once.
+/// destroyed, so an invocation that has not yet reached the check does not call
+/// the callback; one already past it may still run until it returns. Native
+/// frees the slot through ReleaseLogSlot, exactly once, after the last one.
 struct LogCallbackSlot {
     explicit LogCallbackSlot(SzLogCallback cb) : callback(std::move(cb)) {}
     std::atomic<bool> active{true};
@@ -42,8 +42,9 @@ void OnLogRecord(const ::SzLogRecord* record, void* userData) noexcept;
 /// Native release hook for every SDK registration and default callback
 /// (matches ::SzLogRelease): deletes the LogCallbackSlot, and with it the
 /// callback. Native calls it exactly once, when nothing can invoke the slot any
-/// more. Null is ignored. noexcept: anything a captured object's destructor
-/// throws is caught.
+/// more. Null is ignored. A captured object's throwing destructor terminates
+/// the process (std::function's destructor is noexcept; unlike the Rust SDK,
+/// which catches a panic in Drop, there is nothing to catch).
 void ReleaseLogSlot(void* userData) noexcept;
 
 /// Throws the error for a non-zero libSzLogging status or negative getter

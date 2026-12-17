@@ -184,7 +184,8 @@ that the SDK owns until native accepts the registration and native owns after: n
 release hook (`detail::ReleaseLogSlot`, which deletes the slot) exactly once, after the
 registration is removed and no invocation of it is in flight; a refused registration never calls
 it, so the SDK frees the slot then. Destroying a registration clears the active flag before
-unregistering, so an invocation already started elsewhere does not call the `std::function`.
+unregistering, so an invocation that has not yet reached the check does not call the
+`std::function` (one already past it may still run; native releases the slot after it returns).
 The record's fields are read in place (the session only when `record->size` covers it: an older
 libSz's record is shorter); its strings are native-owned, NUL-terminated UTF-8, valid only for the
 call (`SzLogRecord` borrows them). The entry point is `noexcept` and swallows every exception. The
