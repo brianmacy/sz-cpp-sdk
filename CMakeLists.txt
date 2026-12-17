@@ -58,12 +58,12 @@ set(SZ_SCHEMA_SQL "${SZ_RESOURCE_PATH}/schema/szcore-schema-sqlite-create.sql"
 if(NOT EXISTS "${SZ_NATIVE_INCLUDE}")
     message(FATAL_ERROR "Senzing native headers not found at ${SZ_NATIVE_INCLUDE}")
 endif()
-# Senzing >= 4.5.0 is the minimum: SzLogging binds libSzLogging.h (first shipped
-# in 4.5.0; the SzLogging_* symbols are exported by libSz itself).
+# SzLogging binds the v5 libSzLogging.h (the SzLogging_* symbols are exported by
+# libSz itself).
 if(NOT EXISTS "${SZ_NATIVE_INCLUDE}/libSzLogging.h")
     message(FATAL_ERROR
         "libSzLogging.h not found in ${SZ_NATIVE_INCLUDE}: this SDK requires "
-        "Senzing >= 4.5.0")
+        "Senzing v5")
 endif()
 if(NOT EXISTS "${SZ_NATIVE_LIB}")
     message(FATAL_ERROR "Senzing native library not found at ${SZ_NATIVE_LIB}")
@@ -149,7 +149,7 @@ if(SZ_BUILD_EXAMPLES)
         sz_configmanager_demo
         sz_diagnostic_demo
         sz_engine_demo
-        # Native logging (SzLogging, Senzing >= 4.5.0).
+        # Native logging (SzLogging).
         sz_logging_demo)
     foreach(example ${SZ_EXAMPLE_PROGRAMS})
         add_executable(${example} "examples/${example}.cpp")

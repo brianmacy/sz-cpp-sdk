@@ -2,7 +2,7 @@
 // (SzLogging.hpp): level/format names and parsing, SzLogOutput factories,
 // SzLogCallbackOptions, SzLogRecord parsing, SzLogEntry copies and
 // SzLogCapture buffering. Port of the unit tests in the Rust SDK's
-// src/logging.rs (sz-rust-sdk v4.5.0). These types are plain C++ values with no
+// src/logging.rs (sz-rust-sdk v5-multi-repo). These types are plain C++ values with no
 // native state, so they are exercised directly; everything that crosses into
 // libSzLogging is tested against the real native library in
 // SzLoggingNativeTest.cpp.
@@ -200,10 +200,15 @@ TEST(SzLoggingTest, TestEntryCopy) {
     const std::string message = "msg";
     SzLogEntry entry;
     {
-        const SzLogRecord rec{SzLogLevel::Warn, rawModule, message, kNs, 42};
+        const std::string session = "my-session";
+        const SzLogRecord rec{SzLogLevel::Warn, rawModule, message,
+                              kNs,               42,        session};
+        EXPECT_EQ(rec.Session(), std::optional<std::string_view>{"my-session"});
         entry = rec.ToEntry();
         EXPECT_EQ(entry.Timestamp, rec.Timestamp());
     }
+    EXPECT_EQ(entry.Session, std::optional<std::string>{"my-session"})
+        << "an owned copy";
     EXPECT_EQ(entry.Level, SzLogLevel::Warn);
     EXPECT_EQ(entry.Module, "szdb");
     EXPECT_EQ(entry.ThreadHash, std::optional<std::string>{"abc"});
@@ -214,6 +219,7 @@ TEST(SzLoggingTest, TestEntryCopy) {
         SzLogRecord{SzLogLevel::Error, "plain", "m"}.ToEntry();
     EXPECT_FALSE(noHash.ThreadHash.has_value());
     EXPECT_FALSE(noHash.Timestamp.has_value());
+    EXPECT_FALSE(noHash.Session.has_value());
     EXPECT_NE(noHash, entry);
 }
 

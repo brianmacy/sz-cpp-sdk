@@ -1,5 +1,5 @@
-// sz_logging_demo.cpp -- capture Senzing's native log messages with SzLogging
-// (Senzing >= 4.5.0).
+// sz_logging_demo.cpp -- capture Senzing's native log messages with
+// SzLogging.
 //
 // SzLogging is a static interface, independent of the environment: logging is
 // configured before the environment exists and the environment uses it.
@@ -14,7 +14,7 @@
 //      Destroy()s the environment, then restores the default output.
 // The callback only copies counters under a mutex: callbacks must be fast and
 // must never call back into the engine. SzLogging leads the C# SDK (which has
-// no logging API yet); the design follows the Rust SDK v4.5.0.
+// no logging API yet); the design follows the Rust SDK (v5).
 //
 // Run: export SENZING_ENGINE_CONFIGURATION_JSON='{...}' (see
 // examples/README.md)
@@ -48,7 +48,6 @@ struct LogStats {
 }  // namespace
 
 int main() {
-    using senzing::sdk::SzConfigurationException;
     using senzing::sdk::SzEngine;
     using senzing::sdk::SzException;
     using senzing::sdk::SzLogCallbackOptions;
@@ -94,12 +93,11 @@ int main() {
             "TEST", "LOG2",
             R"({"NAME_FULL":"Bob Smith","PHONE_NUMBER":"702-919-1300"})");
 
-        // Senzing >= 4.5.1 / 4.6.0 functionality throws on 4.5.0.
-        try {
-            (void)SzLogging::GetDefaultLogLevel();
-        } catch (const SzConfigurationException& e) {
-            std::cout << "GetDefaultLogLevel: " << e.what() << "\n";
-        }
+        // The default output's own level, and the effective level (the
+        // minimum over the default output and every registration).
+        std::cout << "Default level " << SzLogging::GetDefaultLogLevel()
+                  << ", effective level " << SzLogging::GetEffectiveLogLevel()
+                  << "\n";
 
         // (4) Unregister while the engine still runs (native waits for any
         // invocation in flight), then Destroy() and restore stderr (both

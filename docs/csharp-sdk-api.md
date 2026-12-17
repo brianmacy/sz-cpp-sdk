@@ -58,9 +58,9 @@ SzEnvironment env = SzCoreEnvironment.NewBuilder()
 
 ## `SzLogging` — this API LEADS C# (no C# equivalent yet)
 
-`sz-sdk-csharp@4.3.0` has **no** logging API. The C++ `SzLogging` binds the native
-`libSzLogging.h` API first shipped in **Senzing 4.5.0** and is ported from the **Rust SDK
-v4.5.0** (`src/logging.rs`, `src/core/logging.rs`, `src/traits.rs`), which is the reference
+`sz-sdk-csharp@4.3.0` has **no** logging API. The C++ `SzLogging` binds the v5 native
+`libSzLogging.h` API and is ported from the **Rust SDK v5** (`src/logging.rs`,
+`src/core/logging.rs`), which is the reference
 design; the names below are the C#-style PascalCase spelling of that design so the eventual
 C# (and Java/Python) ports can match it name-for-name. Until C# ships it, this section — not
 the C# source — is the contract.
@@ -77,28 +77,29 @@ static member functions and deleted constructors):
 
 ```
 static unique_ptr<SzLogRegistration> RegisterCallback(SzLogCallbackOptions options, SzLogCallback callback);
-static unique_ptr<SzLogRegistration> RegisterThreadLocalCallback(SzLogCallbackOptions options, SzLogCallback callback); // SZ-FUTURE
+static unique_ptr<SzLogRegistration> RegisterThreadLocalCallback(SzLogCallbackOptions options, SzLogCallback callback);
 static void        SetDefaultCallback(SzLogCallbackOptions options, SzLogCallback callback);
 static void        SetDefaultOutput(SzLogOutput output);
-[[nodiscard]] static SzLogOutput GetDefaultOutput();    // SZ-FUTURE
+[[nodiscard]] static SzLogOutput GetDefaultOutput();
 static void        SetDefaultFormat(SzLogFormat format);
-[[nodiscard]] static SzLogFormat GetDefaultFormat();    // SZ-FUTURE
+[[nodiscard]] static SzLogFormat GetDefaultFormat();
 static void        SetDefaultLogLevel(SzLogLevel level);
-[[nodiscard]] static SzLogLevel GetDefaultLogLevel();   // SZ-FUTURE
+[[nodiscard]] static SzLogLevel GetDefaultLogLevel();
 [[nodiscard]] static SzLogLevel GetEffectiveLogLevel();
-static SzLogCapture CaptureThreadLogs(SzLogCallbackOptions options);   // inline helper; SZ-FUTURE
+static SzLogCapture CaptureThreadLogs(SzLogCallbackOptions options);   // inline helper
 ```
 
 Supporting types: `SzLogLevel` (`Trace`..`Critical`, `Off`; native values 0-6), `SzLogFormat`
 (`Legacy`, `Jsonl`, `Bare`, `Default`), `SzLogOutput` (`Stderr()`, `Stdout()`, `File(path)`,
-`AppendFile(path)` SZ-FUTURE, `Null()`, `Callback()` get-only; `OutputType()`, `Path()`,
+`AppendFile(path)`, `Null()`, `Callback()` get-only; `OutputType()`, `Path()`,
 `IsAppend()`), `SzLogCallbackOptions` (implicit from `SzLogLevel`; default format **Bare**;
 `WithFormat`; `MinLevel()`, `Format()`), `SzLogRecord` (borrowed view valid only inside the
 callback; `Level()`, `Module()`, `ThreadHash()`, `Message()`, `RawModule()`,
-`Timestamp()`/`TimestampNs()`/`ThreadID()` = `nullopt` on 4.5.0, `ToEntry()`; `operator<<`
+`Timestamp()`/`TimestampNs()`/`ThreadID()`, `Session()` (`nullopt` for a process-level line),
+`ToEntry()`; `operator<<`
 streams the message), `SzLogEntry` (owned copy; `operator<<` streams the message),
 `SzLogCallback` (`std::function<void(const SzLogRecord&)>`), `SzLogRegistration` (RAII:
-destruction unregisters; `SetLevel`/`Level()` SZ-FUTURE, `Unregister`, `Leak`), `SzLogCapture`
+destruction unregisters; `SetLevel`/`Level()`, `Unregister`, `Leak`), `SzLogCapture`
 (`Finish`), and `ToString` / `ParseSzLogLevel` / `ParseSzLogFormat`.
 
 Accessor naming: value accessors on these types are **property-style** (`Level()`, not
@@ -119,13 +120,11 @@ callable and `SzLogCallbackOptions` converts from `SzLogLevel`; `SzError::Config
 native boundary and discarded). Rust's optional `log`-crate forwarding has no C++ counterpart.
 
 Rules: all state is native; every function may be called at any time from any thread, also while
-an environment is running and logging (the v5 native contract, `libSzLogging.h`), so there is no
-ordering requirement between logging, registrations and the environment; sink changes from inside
-an SDK callback throw `SzConfigurationException`; destroy a registration outside ANY native log
-callback (inside a foreign one native does not wait and the SDK cannot tell); a replaced default callback and a
-registration destroyed inside a callback are leaked (this binding passes no release hook); the
-Senzing >= 4.5.1 / 4.6.0 features above throw `SzConfigurationException` naming the native
-function.
+an environment is running and logging and from inside a callback (the v5 native contract,
+`libSzLogging.h`), so there is no ordering requirement between logging, registrations and the
+environment; native owns the end of each callback's life (the v5 release hook): it destroys the
+callback exactly once, when the registration is removed (or a default callback replaced) and no
+invocation is in flight.
 
 ## `SzProduct`
 

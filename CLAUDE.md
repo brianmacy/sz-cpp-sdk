@@ -135,7 +135,7 @@ At the native boundary, translate native return codes into the correct exception
 ## Native library binding
 
 `senzing::sdk::core` links the Senzing native library: `libSz.so` (Linux), `libSz.dylib` (macOS),
-`Sz.dll` (Windows); `SzLogging` binds the C API in `libSzLogging.h` (Senzing 4.5.0+). The native lib has further Senzing-provided dependencies that must also be on the
+`Sz.dll` (Windows); `SzLogging` binds the v5 C API in `libSzLogging.h` (Ex registrations with a release hook). The native lib has further Senzing-provided dependencies that must also be on the
 library path at runtime. Use the MCP (`sdk_guide` topic=`install`, and `find_examples`) for the
 authoritative install layout, env vars, and engine-configuration JSON shape — do not guess paths.
 
@@ -186,8 +186,8 @@ stable C and unaffected by the above.
 ## Build / test
 
 **C++20**, **CMake + Ninja**, **GoogleTest** (fetched via `FetchContent`, pinned `v1.15.2`), with
-**ASan** on by default for the dev/test build. Requires **Senzing 4.5.0+** (first release with
-`libSzLogging.h`; configure fails without it) installed at `/opt/senzing` (headers
+**ASan** on by default for the dev/test build. Requires **Senzing v5** (a G2 V5 build; configure
+fails without `libSzLogging.h`) installed at `/opt/senzing` (headers
 `-I/opt/senzing/er/sdk/c`, link `/opt/senzing/er/lib/libSz.so`). macOS: the Homebrew `senzingsdk` cask
 with `-DSZ_NATIVE_ROOT=/opt/homebrew/opt/senzing/er` (README recipe).
 
@@ -231,7 +231,7 @@ LD_LIBRARY_PATH=/opt/senzing/er/lib ctest --test-dir build -R <TestName>        
   `GetDefaultOutput`, `SetLevel`). This also keeps public names clear of Win32 macros such as
   `GetMessage`. Docs/examples use qualified names or block/namespace-scope using-declarations,
   never `using namespace senzing::sdk;` nor global-scope using-declarations (the native
-  `libSzLogging.h` declares global `SzLogLevel`, `SzLogFormat`, `SzLogOutputType` and, from 4.6.0,
+  `libSzLogging.h` declares global `SzLogLevel`, `SzLogFormat`, `SzLogOutputType` and
   `SzLogRecord`, so those would be ambiguous in code that includes both).
 - **Types: native C++ allowed, contract preserved** — substitute the natural C++ type for a C# one
   (`std::string`/`std::string_view`, `int64_t`, `std::optional`, STL containers, lazy views) when it

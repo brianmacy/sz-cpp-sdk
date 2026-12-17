@@ -2,8 +2,8 @@
 // static SzLogging interface.
 //
 // This API LEADS the C# SDK: C# (sz-sdk-csharp@4.3.0) has no SzLogging yet. The
-// reference design is the Rust SDK (sz-rust-sdk v4.5.0, src/logging.rs +
-// src/traits.rs); names are the C#-style PascalCase spelling of that design so
+// reference design is the Rust SDK (sz-rust-sdk v5-multi-repo, src/logging.rs
+// + src/core/logging.rs); names are the C#-style PascalCase spelling of that design so
 // the eventual C# port lines up name-for-name. See docs/csharp-sdk-api.md.
 //
 // Entry point: the static interface SzLogging (SzLogging::RegisterCallback,
@@ -25,38 +25,22 @@
 //   or formatter.
 //
 // SENZING VERSIONS
-//   Binds the libSzLogging API first released in Senzing 4.5.0 (the minimum).
-//   Functionality that needs a newer native release (Senzing >= 4.5.1 / 4.6.0)
-//   has its final signature here but throws SzConfigurationException naming the
-//   native function and "Senzing >= 4.5.1/4.6.0" (or returns std::nullopt for
-//   the SzLogRecord fields): per-callback levels (SzLogRegistration::SetLevel /
-//   Level), the default-state getters (GetDefaultOutput / GetDefaultFormat /
-//   GetDefaultLogLevel), append mode (SzLogOutput::AppendFile), thread-local
-//   registrations (RegisterThreadLocalCallback, CaptureThreadLogs; 4.5.0 never
-//   delivers to them, GDEV-4960), status-code error reporting, the record's
-//   timestamp and thread ID, and changing sinks from inside a callback. Each
-//   stub is marked SZ-FUTURE in src/core/SzLogging.cpp. There is no runtime
-//   version detection. On 4.5.0, SzLogRecord::ThreadHash() is the per-thread
-//   handle (it is in every record's module).
+//   Binds the v5 libSzLogging API. Every registration is an Ex registration
+//   (SzLogging_registerCallbackEx / SzLogging_setDefaultCallbackEx) with a
+//   release hook, so native owns the end of each callback's life (see CALLBACK
+//   LIFETIME).
 //
 // CONCURRENCY (the v5 native contract)
 //   Every SzLogging function may be called at any time, from any thread,
-//   including while an environment is running and its threads are logging:
-//   native registers, unregisters and replaces the default output safely
-//   against concurrent log delivery (libSzLogging.h: "Every function in this
-//   API may be called at any time from any thread"). There is no ordering
-//   requirement between logging, registrations and the environment. The SDK's
-//   own limits:
-//   - Inside a callback registered through this SDK, registering, setting the
-//     default callback and changing the default output or format throw
-//     SzConfigurationException (see CALLBACK RULES).
-//   - Destroy a registration OUTSIDE ANY native log callback (see CALLBACK
-//     LIFETIME).
-//   - SetDefaultCallback with a format other than Legacy is two native calls
-//     (the callback, then the format); a default output or format set
-//     concurrently from another thread can land between them.
-//   - One SzLogRegistration object is not synchronized: do not destroy it or
-//     call its methods from two threads at once.
+//   including while an environment is running and its threads are logging, and
+//   from inside a callback (registering, unregistering, changing levels, and
+//   replacing the default output, format or callback): native registers,
+//   unregisters and replaces the default output safely against concurrent log
+//   delivery (libSzLogging.h: "Every function in this API may be called at any
+//   time from any thread"). There is no ordering requirement between logging,
+//   registrations and the environment. One SzLogRegistration object is not
+//   synchronized: do not destroy it or call its methods from two threads at
+//   once.
 //
 // ENGINE INITIALIZATION
 //   Each initialization (SzEnvironment_init and the process-level *_init
@@ -65,13 +49,18 @@
 //   GDEV-5157). SetDefaultLogLevel, SetDefaultFormat and SetDefaultCallback
 //   count as configuration (native keeps their settings from then on);
 //   SetDefaultOutput and RegisterCallback do not. Registered callbacks keep
-//   their own level and format either way.
+//   their own level and format either way. Opening a session does not touch
+//   logging.
 //
 // FLUSHING THE DEFAULT FILE OUTPUT
 //   A file default output is flushed when the output is replaced (any
-//   SetDefaultOutput call) or at process exit. On Senzing 4.5.0 Destroy() does
-//   NOT flush it, so call SetDefaultOutput(...) after Destroy() before reading
-//   the file.
+//   SetDefaultOutput call), when the environment is destroyed, and at process
+//   exit.
+//
+// RECORDS
+//   Every SzLogRecord carries its UTC Timestamp(), the OS ThreadID() of the
+//   logging thread, and the Session() it was logged for (std::nullopt for a
+//   process-level line).
 //
 // CALLBACK RULES
 //   - Callbacks run synchronously on the thread that logs, concurrently across
@@ -79,46 +68,31 @@
 //   - Do not call engine, config, config-manager, product or diagnostic methods
 //     from a callback: some messages are logged while the engine holds internal
 //     locks, so re-entering it can deadlock.
-//   - Inside a callback registered through this SDK, registering, setting a
-//     default callback and changing the default output or format throw
-//     SzConfigurationException: this binding does not support them there
-//     (SZ-FUTURE). SetDefaultLogLevel and GetEffectiveLogLevel are allowed.
+//   - Do not destroy the environment from a callback: a callback can run inside
+//     a call or the environment's init or destroy, and native refuses the
+//     destroy there (SENZ9820) instead of waiting on the call it runs in.
+//   - Messages logged while a callback runs on a thread (by the callback, or by
+//     Senzing functions it calls) are not delivered to any callback again; a
+//     stream default output still receives them.
 //   - An exception thrown by a callback is caught at the native boundary and
 //     discarded; it never propagates into native code.
 //
 // CALLBACK LIFETIME
-//   - Destroying a registration OUTSIDE ANY native log callback unregisters
-//     it, waits for invocations in flight on other threads, and then destroys
-//     the std::function (and everything it captured) before the destructor
-//     returns: native guarantees the callback is not running on any thread and
-//     is never invoked again. This holds at any time, also while an
-//     environment is running and its threads are logging, so there is no
-//     ordering requirement between registrations and the environment. (During
-//     process exit native refuses to unregister; the std::function is then
-//     leaked.)
-//   - "Any native log callback" includes callbacks this SDK did not register:
-//     raw C callbacks and other language bindings in the same process. Inside
-//     one of those, native's unregister returns without waiting
-//     (libSzLogging.h CALLBACK LIFETIME), but the SDK cannot tell it is inside
-//     a callback, so it frees the std::function while invocations on other
-//     threads may still be running it: a use-after-free. Never destroy an SDK
-//     registration from inside a foreign log callback.
+//   Native owns the end of every callback's life (the v5 release hook): it
+//   destroys the std::function (and everything it captured) exactly once,
+//   after the registration is removed and no invocation of it is in flight.
+//   - Destroying a registration OUTSIDE ANY callback unregisters it, waits for
+//     invocations in flight on other threads, and destroys the std::function
+//     before the destructor returns.
 //   - Destroying a registration INSIDE a callback (its own or another's)
-//     deactivates it at once, so it is not called again, but leaves the native
-//     registration in place and LEAKS the std::function: invocations may still
-//     be running on other threads, and this binding passes native no release
-//     hook, so it cannot tell when they end. The leaked native
-//     registration stays in native's sink list for the REST OF THE PROCESS: it
-//     keeps the effective level (GetEffectiveLogLevel) lowered to its minimum
-//     level, and native keeps formatting every message at or above that level
-//     for it (the SDK then drops them), a lasting cost at TRACE/DEBUG. Once the
-//     native release hook ships, native frees it after its last invocation
-//     instead.
-//   - The SDK detects only its own callbacks: below, "inside a callback" means
-//     inside a callback registered through THIS SDK.
-//   - A default callback (SetDefaultCallback) is LEAKED when it is replaced:
-//     this binding passes no release hook, and freeing it would require the SDK
-//     to track which callback is the current default. Set it once.
+//     deactivates it at once, so no invocation that starts afterwards calls
+//     it, and returns without waiting: invocations already running on other
+//     threads may still finish, and native destroys the std::function when the
+//     last of them returns, on the thread that finishes it.
+//   - A default callback (SetDefaultCallback) is destroyed when it is replaced
+//     (by another default callback or by SetDefaultOutput), on the same terms.
+//   - During process exit native refuses to unregister: the std::function is
+//     then never destroyed.
 //   - Captured objects must not throw from their destructors (a throwing
 //     destructor terminates the process, as everywhere in C++).
 #ifndef SENZING_SDK_SZLOGGING_HPP
@@ -179,8 +153,8 @@ inline constexpr std::array<SzLogLevel, 7> SzLogLevels{
 enum class SzLogFormat : int32_t {
     /// `YYYY-MM-DD HH:MM:SS.mmm [module:hash] SEV: msg`, in local time.
     Legacy = 0,
-    /// One JSON object per line: timestamp, module, severity, message. 4.5.0
-    /// writes a local timestamp without a zone (UTC from Senzing >= 4.5.1).
+    /// One JSON object per line: timestamp (UTC ISO-8601 with a trailing Z),
+    /// module, session (absent on a process-level line), severity, message.
     Jsonl = 1,
     /// The message text only.
     Bare = 2,
@@ -349,7 +323,7 @@ public:
     }
 
     /// A file output that appends to the file, keeping what is already there
-    /// (SZ_LOG_OUTPUT_FILE_APPEND). Setting it requires Senzing >= 4.5.1/4.6.0.
+    /// (SZ_LOG_OUTPUT_FILE_APPEND).
     [[nodiscard]] static SzLogOutput AppendFile(
         std::filesystem::path filePath) {
         return SzLogOutput{SzLogOutputType::File, std::move(filePath), true};
@@ -440,12 +414,15 @@ struct SzLogEntry {
     std::optional<std::string> ThreadHash;
     /// The message as native formatted it.
     std::string Message;
-    /// When native logged the message (UTC); std::nullopt until Senzing >=
-    /// 4.5.1 / 4.6.0.
+    /// When native logged the message (UTC); std::nullopt only for a record
+    /// built without one.
     std::optional<std::chrono::system_clock::time_point> Timestamp;
-    /// OS id of the logging thread; std::nullopt until Senzing >= 4.5.1
-    /// / 4.6.0.
+    /// OS id of the logging thread; std::nullopt only for a record built
+    /// without one.
     std::optional<uint64_t> ThreadID;
+    /// The session the message was logged for (SzLogRecord::Session());
+    /// std::nullopt for a process-level line.
+    std::optional<std::string> Session;
 
     bool operator==(const SzLogEntry& other) const = default;
 };
@@ -471,12 +448,14 @@ public:
     constexpr SzLogRecord(
         SzLogLevel level, std::string_view rawModule, std::string_view message,
         std::optional<int64_t> timestampNs = std::nullopt,
-        std::optional<uint64_t> threadID = std::nullopt) noexcept
+        std::optional<uint64_t> threadID = std::nullopt,
+        std::optional<std::string_view> session = std::nullopt) noexcept
         : level_(level),
           rawModule_(rawModule),
           message_(message),
           timestampNs_(timestampNs),
-          threadID_(threadID) {}
+          threadID_(threadID),
+          session_(session) {}
 
     /// The message's severity.
     [[nodiscard]] constexpr SzLogLevel Level() const noexcept { return level_; }
@@ -490,8 +469,7 @@ public:
     }
 
     /// The thread hash after the last ':' of native's module
-    /// ("82eb15f5faba9bab"), if present. The per-thread handle on Senzing
-    /// 4.5.0: records from one thread share it.
+    /// ("82eb15f5faba9bab"), if present. Records from one thread share it.
     [[nodiscard]] constexpr std::optional<std::string_view> ThreadHash()
         const noexcept {
         const auto colon = rawModule_.rfind(':');
@@ -512,14 +490,14 @@ public:
     }
 
     /// When native logged the message: UTC nanoseconds since the Unix epoch.
-    /// std::nullopt until Senzing >= 4.5.1 / 4.6.0.
+    /// Always set for a record native delivers.
     [[nodiscard]] constexpr std::optional<int64_t> TimestampNs()
         const noexcept {
         return timestampNs_;
     }
 
     /// When native logged the message (UTC), at the platform's
-    /// system_clock precision. std::nullopt until Senzing >= 4.5.1 / 4.6.0.
+    /// system_clock precision. Always set for a record native delivers.
     [[nodiscard]] std::optional<std::chrono::system_clock::time_point>
     Timestamp() const {
         if (!timestampNs_) {
@@ -530,10 +508,20 @@ public:
                 std::chrono::nanoseconds{*timestampNs_})};
     }
 
-    /// OS id of the thread that logged the message. std::nullopt until Senzing
-    /// >= 4.5.1 / 4.6.0; use ThreadHash() on 4.5.0.
+    /// OS id of the thread that logged the message (the id thread-local
+    /// delivery uses). Always set for a record native delivers.
     [[nodiscard]] constexpr std::optional<uint64_t> ThreadID() const noexcept {
         return threadID_;
+    }
+
+    /// The session the message was logged for: the name it was opened with.
+    /// std::nullopt for a process-level line (environment init and destroy,
+    /// the logging API itself, threads no session owns). Set for every line
+    /// logged inside a call on a session, its open and close, and its own
+    /// background threads.
+    [[nodiscard]] constexpr std::optional<std::string_view> Session()
+        const noexcept {
+        return session_;
     }
 
     /// An owned copy, for queues and buffers.
@@ -547,6 +535,9 @@ public:
         entry.Message = std::string{message_};
         entry.Timestamp = Timestamp();
         entry.ThreadID = threadID_;
+        if (session_) {
+            entry.Session = std::string{*session_};
+        }
         return entry;
     }
 
@@ -556,6 +547,7 @@ private:
     std::string_view message_;
     std::optional<int64_t> timestampNs_;
     std::optional<uint64_t> threadID_;
+    std::optional<std::string_view> session_;
 };
 
 /// Writes record.Message() (the message as native formatted it).
@@ -575,19 +567,18 @@ using SzLogCallback = std::function<void(const SzLogRecord&)>;
 /// A live native callback registration, owned through std::unique_ptr (so it is
 /// move-only). Destroying it unregisters the callback (RAII):
 ///
-/// - Outside any native log callback, the destructor calls
-///   SzLogging_unregisterCallback (which waits for invocations in flight) and
-///   then destroys the std::function before it returns.
-/// - Inside a callback registered through this SDK, the destructor deactivates
-/// the callback (it is not
-///   called again) and leaks it, leaving the native registration in place (see
-///   the CALLBACK LIFETIME notes at the top of this header).
+/// - Outside any callback, the destructor calls SzLogging_unregisterCallback,
+///   which waits for invocations in flight and destroys the std::function
+///   before it returns.
+/// - Inside a callback (its own or another's), the destructor deactivates the
+///   callback (no invocation starting afterwards calls it; ones already running
+///   elsewhere may finish) and returns without waiting; native
+///   destroys the std::function when the last in-flight invocation returns (see
+///   CALLBACK LIFETIME at the top of this header).
 ///
-/// Destroying it outside any native log callback is safe at any time, also
-/// while an environment is running: there is no ordering requirement with the
-/// environment (never destroy it inside a callback registered by other code;
-/// see CALLBACK LIFETIME). Keep the returned pointer in a named variable:
-/// discarding it unregisters the callback immediately.
+/// Safe at any time, from any thread, also while an environment is running.
+/// Keep the returned pointer in a named variable: discarding it unregisters the
+/// callback immediately.
 class SzLogRegistration {
 public:
     /// Unregisters the callback unless Unregister() or Leak() already ran.
@@ -599,14 +590,15 @@ public:
     SzLogRegistration& operator=(SzLogRegistration&&) = delete;
 
     /// Changes this callback's minimum level in place
-    /// (SzLogging_setCallbackLevel). Until it is available,
-    /// SzLogging::SetDefaultLogLevel changes the default output's level at any
-    /// time. Throws SzConfigurationException: requires Senzing >= 4.5.1
-    /// / 4.6.0.
+    /// (SzLogging_setCallbackLevel), for example to turn verbose logging on or
+    /// off at runtime without re-registering. Throws SzBadInputException for an
+    /// out-of-range level or a registration already unregistered (or leaked);
+    /// SzUnrecoverableException during process exit.
     virtual void SetLevel(SzLogLevel minLevel) = 0;
 
     /// This callback's current minimum level (SzLogging_getCallbackLevel).
-    /// Throws SzConfigurationException: requires Senzing >= 4.5.1 / 4.6.0.
+    /// Throws SzBadInputException for a registration already unregistered (or
+    /// leaked); SzUnrecoverableException during process exit.
     [[nodiscard]] virtual SzLogLevel Level() = 0;
 
     /// Unregisters now (same as destroying the registration). Idempotent.
@@ -626,10 +618,9 @@ protected:
 // ============================================================================
 
 /// Collects the records logged on the thread that created it until Finish().
-/// Created by SzLogging::CaptureThreadLogs, which needs Senzing >= 4.5.1
-/// / 4.6.0 (thread-local delivery, GDEV-4960). It is one thread-local
-/// registration whose callback owns the buffer; work the engine does on its own
-/// threads is not captured. Destroying it without Finish() ends the capture.
+/// Created by SzLogging::CaptureThreadLogs. It is one thread-local registration
+/// whose callback owns the buffer; work the engine does on its own threads is
+/// not captured. Destroying it without Finish() ends the capture.
 class SzLogCapture {
 public:
     /// The buffer shared between the capture and its callback.
@@ -672,12 +663,11 @@ private:
 /// member functions (`SzLogging::RegisterCallback(...)`).
 ///
 /// All state lives in native: each function is one native call, and each
-/// registration is its own native registration. Binds the Senzing 4.5.0 API;
-/// functions that need Senzing >= 4.5.1 / 4.6.0 throw SzConfigurationException.
+/// registration is its own native registration.
 ///
 /// Every function may be called at any time, from any thread, also while an
-/// environment is running and logging (the v5 native contract; see
-/// CONCURRENCY at the top of this header for the SDK's own limits).
+/// environment is running and logging, and from inside a callback (the v5
+/// native contract; see CONCURRENCY at the top of this header).
 class SzLogging final {
 public:
     SzLogging() = delete;
@@ -688,105 +678,103 @@ public:
     SzLogging& operator=(SzLogging&&) = delete;
 
     /// Registers `callback` for messages from every thread
-    /// (SzLogging_registerCallbackWithFormat). The returned registration
-    /// unregisters when destroyed. While it lives, native lowers the effective
-    /// level to `options.MinLevel()` if needed.
+    /// (SzLogging_registerCallbackEx, SZ_LOG_SCOPE_PROCESS). The returned
+    /// registration unregisters when destroyed. While it lives, native lowers
+    /// the effective level to `options.MinLevel()` if needed.
     ///
     /// Throws SzBadInputException for an empty callback or an out-of-range
-    /// level/format; SzConfigurationException when called from inside a log
-    /// callback (needs Senzing >= 4.5.1 / 4.6.0); SzUnrecoverableException when
-    /// native refuses the registration (process exit in progress).
+    /// level/format; SzUnrecoverableException when native refuses the
+    /// registration (process exit in progress).
     [[nodiscard]] static std::unique_ptr<SzLogRegistration> RegisterCallback(
         const SzLogCallbackOptions& options, SzLogCallback callback);
 
-    /// Registers `callback` for messages logged on the CALLING OS THREAD only.
+    /// Registers `callback` for messages logged on the CALLING OS THREAD only
+    /// (SzLogging_registerCallbackEx, SZ_LOG_SCOPE_THREAD). Work the engine does
+    /// on its own threads is not delivered.
     ///
-    /// Requires Senzing >= 4.5.1 / 4.6.0: Senzing 4.5.0 accepts a thread-local
-    /// registration but never delivers to it (GDEV-4960), so on 4.5.0 this
-    /// throws SzConfigurationException rather than registering a callback that
-    /// never fires. Until then, register a process-wide callback and group
-    /// records by SzLogRecord::ThreadHash().
+    /// A thread-local registration stays registered after its thread exits, and
+    /// OS thread ids can be reused: destroy it before the registering thread
+    /// exits.
+    ///
+    /// Throws as RegisterCallback.
     [[nodiscard]] static std::unique_ptr<SzLogRegistration>
     RegisterThreadLocalCallback(const SzLogCallbackOptions& options,
                                 SzLogCallback callback);
 
     /// Makes `callback` the default output, at `options.MinLevel()` and in
-    /// `options.Format()` (SzLogging_setDefaultCallback, then
-    /// SzLogging_setDefaultFormatter for a format other than Legacy).
+    /// `options.Format()`, in one call (SzLogging_setDefaultCallbackEx), so no
+    /// message is delivered in the wrong format in between. Default-output
+    /// format semantics apply: Default is spdlog's default pattern.
     ///
     /// There is no handle: the callback stays until SetDefaultOutput or another
-    /// SetDefaultCallback replaces it. The replaced callback is LEAKED (this
-    /// binding passes no release hook), so set a default callback once.
+    /// SetDefaultCallback replaces it; native then destroys it (see CALLBACK
+    /// LIFETIME). GetDefaultOutput reports SzLogOutput::Callback() meanwhile.
+    /// Marks native logging as user-configured.
     ///
     /// Throws SzBadInputException for an empty callback or an out-of-range
-    /// level/format; SzConfigurationException when called from inside a log
-    /// callback.
+    /// level/format; SzUnrecoverableException during process exit.
     static void SetDefaultCallback(const SzLogCallbackOptions& options,
                                    SzLogCallback callback);
 
     /// Sets the default output (SzLogging_setDefaultOutput). The default level
-    /// is kept. On Senzing 4.5.0 the default format resets to Legacy, so call
-    /// SetDefaultFormat AFTER this.
-    ///
-    /// For a file, the SDK first opens the path for append (creating it and any
-    /// missing parent directories, as native does) and throws
-    /// SzBadInputException naming the path if that fails: Senzing 4.5.0 reports
-    /// no status, so this is the only way to report an unusable path. The
-    /// previous output is then kept.
+    /// and format are kept. A replaced file output is flushed and closed before
+    /// this returns. File() truncates the file, AppendFile() keeps its content;
+    /// native creates missing parent directories.
     ///
     /// When registered callbacks are your only sink, set SzLogOutput::Null() so
     /// messages are not also written to stderr.
     ///
     /// Throws SzBadInputException for SzLogOutput::Callback() (get-only), an
-    /// empty path, a path containing a NUL, or a file that cannot be opened;
-    /// SzConfigurationException for append mode or when called from inside a
-    /// log callback (both need Senzing >= 4.5.1 / 4.6.0).
+    /// empty path, a path containing a NUL, or a file native cannot open (the
+    /// message names the path; native logs an ERROR to the previous output,
+    /// which it keeps); SzUnrecoverableException during process exit.
     static void SetDefaultOutput(const SzLogOutput& output);
 
-    /// The current default output (SzLogging_getDefaultOutput). Throws
-    /// SzConfigurationException: requires Senzing >= 4.5.1 / 4.6.0.
+    /// The current default output (SzLogging_getDefaultOutput), including a
+    /// file's path and mode; SzLogOutput::Callback() while a default callback
+    /// is set. Throws SzUnrecoverableException during process exit.
     [[nodiscard]] static SzLogOutput GetDefaultOutput();
 
     /// Sets the default output's format (SzLogging_setDefaultFormatter).
-    /// Registered callbacks keep their own format. Marks native logging as
-    /// user-configured (initialization no longer changes it).
+    /// Registered callbacks keep their own format, and SetDefaultOutput keeps
+    /// this one. Marks native logging as user-configured (initialization no
+    /// longer changes it).
     ///
     /// Throws SzBadInputException for an out-of-range format;
-    /// SzConfigurationException when called from inside a log callback.
+    /// SzUnrecoverableException during process exit.
     static void SetDefaultFormat(SzLogFormat format);
 
     /// The default output's format (SzLogging_getDefaultFormatter). Throws
-    /// SzConfigurationException: requires Senzing >= 4.5.1 / 4.6.0.
+    /// SzUnrecoverableException during process exit.
     [[nodiscard]] static SzLogFormat GetDefaultFormat();
 
     /// Sets the default output's level (SzLogging_setLogLevel). Registered
-    /// callbacks keep their own levels. Safe at any time, from any thread,
-    /// including inside a callback. Marks native logging as user-configured.
+    /// callbacks keep their own levels. Marks native logging as
+    /// user-configured.
     ///
-    /// Throws SzBadInputException for an out-of-range level.
+    /// Throws SzBadInputException for an out-of-range level;
+    /// SzUnrecoverableException during process exit.
     static void SetDefaultLogLevel(SzLogLevel level);
 
     /// The default output's level, exactly what SetDefaultLogLevel set
-    /// (SzLogging_getDefaultLogLevel). Throws SzConfigurationException:
-    /// requires Senzing >= 4.5.1 / 4.6.0.
+    /// (SzLogging_getDefaultLogLevel). The effective level may be lower (see
+    /// GetEffectiveLogLevel). Throws SzUnrecoverableException during process
+    /// exit.
     [[nodiscard]] static SzLogLevel GetDefaultLogLevel();
 
     /// The effective level (SzLogging_getLogLevel): the minimum over the
     /// default output and every registered callback. A message below it is not
     /// even formatted. Safe at any time.
     ///
-    /// Throws, for a negative native return (from Senzing >= 4.5.1 / 4.6.0
-    /// headers), SzBadInputException (-1, -2), SzUnrecoverableException (-3:
-    /// process exit in progress) or SzException (any other value, also a
-    /// non-negative value outside SzLogLevel).
+    /// Throws SzUnrecoverableException during process exit (native -3), or
+    /// SzException for any other undocumented return (also a non-negative
+    /// value outside SzLogLevel).
     [[nodiscard]] static SzLogLevel GetEffectiveLogLevel();
 
     /// Captures the records logged on the calling thread until
     /// SzLogCapture::Finish(): one thread-local registration
-    /// (RegisterThreadLocalCallback) whose callback owns the buffer.
-    ///
-    /// Requires Senzing >= 4.5.1 / 4.6.0 (thread-local delivery, GDEV-4960);
-    /// throws SzConfigurationException on 4.5.0.
+    /// (RegisterThreadLocalCallback) whose callback owns the buffer. Throws as
+    /// RegisterCallback.
     [[nodiscard]] static SzLogCapture CaptureThreadLogs(
         const SzLogCallbackOptions& options) {
         auto buffer = std::make_shared<SzLogCapture::Buffer>();
