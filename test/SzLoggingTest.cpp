@@ -5,7 +5,7 @@
 // src/logging.rs (sz-rust-sdk v4.5.0). These types are plain C++ values with no
 // native state, so they are exercised directly; everything that crosses into
 // libSzLogging is tested against the real native library in
-// SzCoreLoggingTest.cpp.
+// SzLoggingNativeTest.cpp.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -15,6 +15,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 #include "senzing/sdk/SzException.hpp"
@@ -30,12 +31,22 @@ using senzing::sdk::SzLogCapture;
 using senzing::sdk::SzLogEntry;
 using senzing::sdk::SzLogFormat;
 using senzing::sdk::SzLogFormats;
+using senzing::sdk::SzLogging;
 using senzing::sdk::SzLogLevel;
 using senzing::sdk::SzLogLevels;
 using senzing::sdk::SzLogOutput;
 using senzing::sdk::SzLogOutputType;
 using senzing::sdk::SzLogRecord;
 using senzing::sdk::ToString;
+
+// SzLogging is a static interface: there is no instance to create, copy, move
+// or destroy (logging is process-global native state, independent of every
+// SzEnvironment).
+static_assert(!std::is_default_constructible_v<SzLogging>);
+static_assert(!std::is_copy_constructible_v<SzLogging>);
+static_assert(!std::is_move_constructible_v<SzLogging>);
+static_assert(!std::is_destructible_v<SzLogging>);
+static_assert(std::is_final_v<SzLogging>);
 
 template <class T>
 std::string Streamed(const T& value) {

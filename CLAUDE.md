@@ -21,8 +21,8 @@ Two rules govern the port, and they are different:
    substitution changes the public contract, keep the C# shape.
 
 **Status: implemented.** All six subsystems (`SzEnvironment`, `SzEngine`, `SzConfig`,
-`SzConfigManager`, `SzProduct`, `SzDiagnostic`) plus `SzLogging` (`SzEnvironment::GetLogging()`, over
-the native `libSzLogging` API; designed after sz-rust-sdk 4.5.0, ahead of C#) are built in `senzing::sdk` (interfaces) and
+`SzConfigManager`, `SzProduct`, `SzDiagnostic`) plus `SzLogging` (a static interface, independent of
+the environment, over the native `libSzLogging` API; designed after sz-rust-sdk, ahead of C#) are built in `senzing::sdk` (interfaces) and
 `senzing::sdk::core` (native-backed impl over `libSz`), with a passing GoogleTest suite that runs
 against the real engine, runnable examples, CMake install/`find_package` export, and CI. The sections
 below remain the authoritative design rationale and contract; the build/test commands are now real.

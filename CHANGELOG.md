@@ -12,6 +12,37 @@ used `4.3.0` for the mirrored C# SDK API version instead.
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking: logging is independent of the environment.** `SzLogging` is now
+  a static interface (a `final` class with only static member functions and
+  deleted constructors and destructor) instead of an abstract class reached
+  through `SzEnvironment::GetLogging()`: logging is process-global native state
+  with one implementation (libSzLogging), so there is no logging object to
+  create, keep alive or destroy. It needs no environment and works before the
+  environment is built and after `Destroy()`; the environment uses whatever
+  logging is configured. Function names are unchanged. Removed with no shim:
+  `SzEnvironment::GetLogging()` (and the `SzCoreEnvironment` override),
+  `senzing::sdk::core::SzCoreLogging` and its `GetInstance()` singleton (folded
+  into `SzLogging`, implemented in `src/core/SzLogging.cpp`);
+  `SzEnvironment.hpp` no longer includes `SzLogging.hpp`.
+  **Migration:** `env->GetLogging().SetDefaultLogLevel(level)` becomes
+  `SzLogging::SetDefaultLogLevel(level)`, `logging.RegisterCallback(..)` becomes
+  `SzLogging::RegisterCallback(..)`, and code that includes only
+  `SzEnvironment.hpp` adds `#include "senzing/sdk/SzLogging.hpp"`.
+  The Senzing 4.5.0 usage rule and registration-lifetime rules are unchanged:
+  change sinks only before the first engine initialization or after
+  `Destroy()`, and declare a registration before the environment (or call
+  `Destroy()` first) so it is destroyed after it.
+- Tests: `SzCoreLoggingTest` / `SzCoreLoggingEngineTest` are renamed
+  `SzLoggingNativeTest` / `SzLoggingEngineTest` (`test/SzLoggingNativeTest.cpp`).
+  `TestGetLoggingBeforeInitAndAfterDestroy` is replaced by
+  `SzLoggingEngineTest.TestLoggingIndependentOfEnvironment` (delivery with no
+  environment, the environment's init keeps the level set outside it,
+  registrations outlive `Destroy()` and the environment object), and
+  `SzLoggingTest.cpp` checks at compile time that `SzLogging` is final and not
+  constructible, copyable, movable or destructible.
+
 ## [4.5.0-2] - 2026-11-22
 
 SzLogging review fixes (still Senzing 4.5.0 minimum).

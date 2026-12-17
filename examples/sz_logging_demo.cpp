@@ -1,10 +1,13 @@
 // sz_logging_demo.cpp -- capture Senzing's native log messages with SzLogging
 // (Senzing >= 4.5.0).
 //
+// SzLogging is a static interface, independent of the environment: logging is
+// configured before the environment exists and the environment uses it.
+//
 // Shows the Senzing 4.5.0 lifecycle the usage rule requires:
-//   1. GetLogging() and register a callback BEFORE the engine is initialized
-//      (so initialization messages are captured, and no engine thread is
-//      logging while the sink list changes);
+//   1. register a callback BEFORE the environment is built (so before the
+//      first engine initialization), so initialization messages are captured
+//      and no engine thread is logging while the sink list changes;
 //   2. silence the default output (the callback is the only sink);
 //   3. run the engine -- SetDefaultLogLevel is safe at any time;
 //   4. Destroy() the environment, THEN destroy the registration (RAII) and
@@ -61,15 +64,10 @@ int main() {
     // the registration -- never unregister while the engine may be logging.
     std::unique_ptr<SzLogRegistration> registration;
     try {
-        auto guard =
-            senzing::sdk::examples::BuildEnvironment("sz_logging_demo");
-        // GetLogging performs no native initialization and is valid for the
-        // life of the process (also after Destroy()).
-        SzLogging& logging = guard.Get().GetLogging();
-
-        // (1)+(2) Before the first GetEngine(): register, silence stderr.
+        // (1)+(2) Before the environment is built: register, silence stderr.
+        // SzLogging needs no environment and no native initialization.
         auto stats = std::make_shared<LogStats>();
-        registration = logging.RegisterCallback(
+        registration = SzLogging::RegisterCallback(
             SzLogCallbackOptions(SzLogLevel::Trace)
                 .WithFormat(SzLogFormat::Bare),
             [stats](const SzLogRecord& record) {
@@ -83,24 +81,27 @@ int main() {
                     ++stats->kept;
                 }
             });
-        logging.SetDefaultOutput(SzLogOutput::Null());
+        SzLogging::SetDefaultOutput(SzLogOutput::Null());
         std::cout << "Effective log level with a TRACE callback: "
-                  << logging.GetEffectiveLogLevel() << "\n";
+                  << SzLogging::GetEffectiveLogLevel() << "\n";
 
-        // (3) Use the engine; initialization messages reach the callback.
+        // (3) Build the environment and use the engine; initialization
+        // messages reach the callback.
+        auto guard =
+            senzing::sdk::examples::BuildEnvironment("sz_logging_demo");
         senzing::sdk::examples::SetupDataSources(guard.Get(), {"TEST"});
         SzEngine& engine = guard.Get().GetEngine();
         engine.AddRecord(
             "TEST", "LOG1",
             R"({"NAME_FULL":"Robert Smith","PHONE_NUMBER":"702-919-1300"})");
-        logging.SetDefaultLogLevel(SzLogLevel::Warn);  // safe at any time
+        SzLogging::SetDefaultLogLevel(SzLogLevel::Warn);  // safe at any time
         engine.AddRecord(
             "TEST", "LOG2",
             R"({"NAME_FULL":"Bob Smith","PHONE_NUMBER":"702-919-1300"})");
 
         // Senzing >= 4.5.1 / 4.6.0 functionality throws on 4.5.0.
         try {
-            (void)logging.GetDefaultLogLevel();
+            (void)SzLogging::GetDefaultLogLevel();
         } catch (const SzConfigurationException& e) {
             std::cout << "GetDefaultLogLevel: " << e.what() << "\n";
         }
@@ -109,8 +110,8 @@ int main() {
         // is logging now, so changing sinks is allowed on 4.5.0.
         guard.Get().Destroy();
         registration.reset();
-        logging.SetDefaultOutput(SzLogOutput::Stderr());
-        logging.SetDefaultLogLevel(SzLogLevel::Error);
+        SzLogging::SetDefaultOutput(SzLogOutput::Stderr());
+        SzLogging::SetDefaultLogLevel(SzLogLevel::Error);
 
         std::lock_guard<std::mutex> lock(stats->mutex);
         std::cout << "Captured records by level:\n";
