@@ -37,19 +37,33 @@ used `4.3.0` for the mirrored C# SDK API version instead.
   environment is running and logging. The 4.5.0 usage rule (sink changes only
   before init or after `Destroy()`) and the "declare the registration before
   the environment / call `Destroy()` first" rule are dropped from the docs and
-  the example. SDK-side limits stay documented: sink changes inside an SDK
-  callback throw; `SetDefaultCallback` with a non-Legacy format is two native
-  calls; one `SzLogRegistration` object is not synchronized; and a
-  registration must be destroyed outside ANY native log callback (inside a
-  foreign one native does not wait and the SDK cannot tell). Destroying a
-  registration outside a callback waits for invocations in flight, then frees
-  the callback. When native refuses to unregister during process exit (`-3`),
-  the callback is now leaked instead of freed. Destroying a registration inside
-  an SDK callback, and replacing a default callback, still leak the callback
-  (no release hook yet). New test
+  the example. Destroying a registration outside a callback waits for
+  invocations in flight, then frees the callback. New test
   `SzLoggingEngineTest.TestDestroyRegistrationWhileEngineLogs` (blocks an
   invocation on a latch and checks the destructor waits for it).
-  `docs/native-ffi-contract.md` documents the v5 `int` returns.
+- **SzLogging binds the v5 Ex API; the 4.5.0 stubs are gone.** Every
+  registration goes through `SzLogging_registerCallbackEx` (process or thread
+  scope) and `SetDefaultCallback` through `SzLogging_setDefaultCallbackEx`, each
+  with a release hook, so native frees each callback exactly once, after it is
+  removed and no invocation is in flight. Fixed: a registration destroyed
+  inside a callback, and a replaced default callback, are no longer leaked
+  (a leaked inside-callback registration also stayed in native's sink list,
+  keeping the effective level lowered). Removed SDK-side restrictions: sink
+  changes from inside a callback no longer throw `SzConfigurationException`,
+  a registration may be destroyed inside any callback (also a foreign one),
+  and `SetDefaultCallback` sets level and format in one call. Implemented (they
+  threw `SzConfigurationException` "requires Senzing >= 4.5.1/4.6.0"):
+  `SzLogRegistration::SetLevel` / `Level`, `GetDefaultOutput`,
+  `GetDefaultFormat`, `GetDefaultLogLevel`, `SzLogOutput::AppendFile`,
+  `RegisterThreadLocalCallback` / `CaptureThreadLogs`. `SzLogRecord`
+  `Timestamp()` / `ThreadID()` are always set for a delivered record, and the
+  new `SzLogRecord::Session()` / `SzLogEntry::Session` give the session a line
+  was logged for. Every native status is checked: a file native cannot open
+  throws `SzBadInputException` naming the path (`-2`; the SDK's own pre-open
+  check is removed), `-3` throws `SzUnrecoverableException`.
+  `SetDefaultOutput` keeps the default format. The previously `DISABLED_`
+  tests run; the "requires newer Senzing" tests are replaced by tests of the
+  real calls.
 
 ### Removed
 

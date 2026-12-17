@@ -154,44 +154,42 @@ Redo: `Sz_processRedoRecord(redoRecord) -> long long`,
 
 `SzProduct_getLicense() -> char*` (not freed), `SzProduct_getVersion() -> char*` (not freed).
 
-## Logging (`SzLogging_*`, Senzing >= 4.5.0)
+## Logging (`SzLogging_*`)
 
 Header `libSzLogging.h` (same include dir); the symbols are exported by `libSz` itself (no
-separate library). No init, no per-module last-exception state. This branch builds only against
-the v5 headers (`native_ffi.hpp` includes `libSzEnvironment.h`), where `SzLogging_setLogLevel`,
-`SzLogging_setDefaultFormatter`, `SzLogging_setDefaultOutput` and `SzLogging_unregisterCallback`
+separate library). No init, no per-module last-exception state. Every setter and the unregister
 return `int` (0 ok, -1 invalid argument / not registered, -2 output could not be opened, -3
-process exit in progress). The setter results are still ignored (SZ-FUTURE:
-`detail::CheckLogStatus` is the mapping for when they are wired); the unregister result is
-checked (below).
+process exit in progress); the SDK checks every one with `detail::CheckLogStatus` (`-1`/`-2` →
+`SzBadInputException`, `-3` → `SzUnrecoverableException`, other → `SzException`), except the
+unregister result (below). The getters return the value or a negative status
+(`detail::LogLevelFromNative`).
 
 Concurrency (v5 contract, `libSzLogging.h`): every function may be called at any time from any
-thread, also while other threads are logging. Once `SzLogging_unregisterCallback` returns 0 from
-outside any callback, the callback is not running on any thread and is never invoked again; called
-from INSIDE any callback (this SDK's or anyone else's) it returns without waiting.
+thread, also while other threads are logging and from inside a callback.
 
 | Function | Used by |
 |---|---|
-| `void* SzLogging_registerCallbackWithFormat(SzLogCallback, void* user_data, int min_level, int format)` | `RegisterCallback` (null handle → `SzUnrecoverableException`) |
-| `int SzLogging_unregisterCallback(void* handle)` | `SzLogRegistration` destructor / `Unregister` (0 → slot freed; -3, process exit → slot leaked, the callback stays registered; not called inside an SDK callback) |
-| `void* SzLogging_setDefaultCallback(SzLogCallback, void* user_data, int min_level)` | `SetDefaultCallback` (always returns null) |
-| `void SzLogging_setDefaultFormatter(int format)` (`int` from 4.5.1/4.6.0 headers; ignored) | `SetDefaultFormat`; after `SetDefaultCallback` for non-Legacy |
-| `void SzLogging_setDefaultOutput(int output_type, const char* param)` (`int` from 4.5.1/4.6.0 headers; ignored) | `SetDefaultOutput` (`param` = UTF-8 file path or null) |
-| `void SzLogging_setLogLevel(int level)` (`int` from 4.5.1/4.6.0 headers; ignored) / `int SzLogging_getLogLevel()` | `SetDefaultLogLevel` / `GetEffectiveLogLevel` (negative → `-1`/`-2` `SzBadInputException`, `-3` `SzUnrecoverableException`, other `SzException`) |
-| `void* SzLogging_registerCallback(...)` / `SzLogging_registerThreadLocalCallback(...)` | **not used** (the former is Legacy-only; the latter never delivers on 4.5.0, GDEV-4960) |
+| `void* SzLogging_registerCallbackEx(SzLogCallbackEx, void* user_data, SzLogRelease release, int min_level, int format, int scope)` | `RegisterCallback` (`SZ_LOG_SCOPE_PROCESS`), `RegisterThreadLocalCallback` / `CaptureThreadLogs` (`SZ_LOG_SCOPE_THREAD`); null handle → `SzUnrecoverableException` |
+| `int SzLogging_setDefaultCallbackEx(SzLogCallbackEx, void* user_data, SzLogRelease release, int min_level, int format)` | `SetDefaultCallback` (level and format in one call) |
+| `int SzLogging_unregisterCallback(void* handle)` | `SzLogRegistration` destructor / `Unregister` (result ignored: -1 cannot happen for an accepted handle; on -3 native keeps the registration and leaks the slot) |
+| `int SzLogging_setCallbackLevel(void* handle, int)` / `int SzLogging_getCallbackLevel(void* handle)` | `SzLogRegistration::SetLevel` / `Level` (a released registration passes null: -1) |
+| `int SzLogging_setDefaultOutput(int output_type, const char* param)` / `int SzLogging_getDefaultOutput(char* path, size_t capacity, size_t* required)` | `SetDefaultOutput` (`param` = UTF-8 file path or null; `FILE` or `FILE_APPEND`) / `GetDefaultOutput` (sizes the path buffer, retries while the output changes) |
+| `int SzLogging_setDefaultFormatter(int)` / `int SzLogging_getDefaultFormatter()` | `SetDefaultFormat` / `GetDefaultFormat` |
+| `int SzLogging_setLogLevel(int)` / `int SzLogging_getDefaultLogLevel()` / `int SzLogging_getLogLevel()` | `SetDefaultLogLevel` / `GetDefaultLogLevel` / `GetEffectiveLogLevel` |
+| `SzLogging_registerCallback`, `SzLogging_registerCallbackWithFormat`, `SzLogging_registerThreadLocalCallback`, `SzLogging_setDefaultCallback` | **not used** (no release hook) |
 
-`SzLogCallback` is `void(int level, const char* module, const char* message, void* user_data)`.
-Ownership: `user_data` is an SDK-owned slot (the `std::function` + an active flag), freed only after
-`SzLogging_unregisterCallback` returned other than -3 outside any SDK callback, otherwise
-deliberately leaked (inside an SDK callback the SDK does not unregister: it deactivates the slot
-and leaks it, since it passes no release hook). The SDK cannot detect a FOREIGN callback (raw C,
-another binding): unregistering there returns 0 without waiting, and freeing the slot is a
-use-after-free if another thread is still running it, so the public docs forbid it;
-`module`/`message` are native-owned, NUL-terminated UTF-8, valid only for the call (`SzLogRecord`
-borrows them). The trampoline is `noexcept` and swallows every exception. The file path is passed
-as a NUL-terminated UTF-8 string (`std::filesystem::path::u8string()`, on every platform, as the
-Rust SDK does) that native copies; the SDK's pre-open check opens the path in the platform's native
-encoding (`_wfopen` on Windows).
+`SzLogCallbackEx` is `void(const SzLogRecord* record, void* user_data)`; `SzLogRelease` is
+`void(void* user_data)`. Ownership: `user_data` is a slot (the `std::function` + an active flag)
+that the SDK owns until native accepts the registration and native owns after: native calls the
+release hook (`detail::ReleaseLogSlot`, which deletes the slot) exactly once, after the
+registration is removed and no invocation of it is in flight; a refused registration never calls
+it, so the SDK frees the slot then. Destroying a registration clears the active flag before
+unregistering, so an invocation already started elsewhere does not call the `std::function`.
+The record's fields are read in place (the session only when `record->size` covers it: an older
+libSz's record is shorter); its strings are native-owned, NUL-terminated UTF-8, valid only for the
+call (`SzLogRecord` borrows them). The entry point is `noexcept` and swallows every exception. The
+file path is passed as a NUL-terminated UTF-8 string (`std::filesystem::path::u8string()`, on every
+platform, as the Rust SDK does) that native copies.
 
 ## Shared
 

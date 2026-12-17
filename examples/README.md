@@ -14,7 +14,7 @@ environment on exit (RAII `EnvGuard`, the C++ equivalent of a `finally` block).
 | `sz_search_records` | Search the repository with `SzEngine::SearchByAttributes`. |
 | `sz_get_why_how` | Resolve a record to its entity, then `GetEntity`, `WhyRecordInEntity`, `HowEntity`. |
 | `sz_export_report` | Stream a JSON entity report (`ExportJsonEntityReport` / `FetchNext` / `CloseExportReport`). |
-| `sz_logging_demo` | Capture native log messages with `SzLogging` (Senzing >= 4.5.0): register a callback before the environment is built (to capture initialization messages), silence the default output, run the engine, unregister while the environment still runs, then `Destroy()`. |
+| `sz_logging_demo` | Capture native log messages with `SzLogging`: register a callback before the environment is built (to capture initialization messages), silence the default output, run the engine, unregister while the environment still runs, then `Destroy()`. |
 
 ### Per-subsystem demos (mirror the C# `Senzing.Sdk.Demo` project)
 
@@ -38,7 +38,7 @@ the run instructions below provision one.
 
 ## Prerequisites
 
-- Senzing 4.5.0 or newer installed at `/opt/senzing` (see the top-level `README.md`).
+- Senzing v5 installed at `/opt/senzing` (see the top-level `README.md`).
 - A built tree: `cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug && cmake --build build`.
 
 ## Running with a local SQLite repository

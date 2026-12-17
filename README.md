@@ -36,10 +36,10 @@ exception class.
 
 ## Prerequisites
 
-- **Senzing 4.5.0 or newer** installed at `/opt/senzing` (the engine, native
-  headers, and data files). 4.5.0 is the minimum because `SzLogging` binds the
-  native `libSzLogging.h` API first shipped in 4.5.0; configuration fails with a
-  clear message if that header is missing. The build expects:
+- **Senzing v5** (a G2 V5 build: the `SzEnvironment_*` / `SzSession_*` C API
+  and the v5 `libSzLogging.h`) installed at `/opt/senzing` (the engine, native
+  headers, and data files); configuration fails with a clear message if
+  `libSzLogging.h` is missing. The build expects:
   - native C headers (including `libSzLogging.h`) at `/opt/senzing/er/sdk/c`
   - the native library at `/opt/senzing/er/lib/libSz.so`
   - `szflags.json` at `/opt/senzing/er/sdk/`
@@ -184,21 +184,20 @@ oversight.
 ## Native logging (`SzLogging`)
 
 `SzLogging` is a static interface over Senzing's native logging
-(`libSzLogging`, Senzing >= 4.5.0): register callbacks, set the default output
+(`libSzLogging`): register callbacks, set the default output
 (stderr, stdout, file, null, or a default callback), format and level. Logging
 is process-global native state, independent of every environment: there is no
 logging object to create, keep alive or destroy, it needs no environment
 initialization, and it works before the environment is built and after
 `Destroy()`. The environment uses whatever logging is configured.
 **This API leads the C# SDK** (which has no logging API yet); the design follows
-the Rust SDK v4.5.0 and the names are its C#-style spelling (see
+the Rust SDK (v5) and the names are its C#-style spelling (see
 [`docs/csharp-sdk-api.md`](docs/csharp-sdk-api.md#szlogging--this-api-leads-c-no-c-equivalent-yet)).
 
 ```cpp
 // Inside a function (or your own namespace): using-declarations, not
 // `using namespace senzing::sdk;`. The native C header libSzLogging.h declares
-// global SzLogLevel / SzLogFormat / SzLogOutputType (and, from Senzing 4.6.0,
-// SzLogRecord); in code that includes both, a using-directive (or a
+// global SzLogLevel / SzLogFormat / SzLogOutputType / SzLogRecord; in code that includes both, a using-directive (or a
 // using-declaration at global scope) makes those names ambiguous.
 using senzing::sdk::SzLogging;
 using senzing::sdk::SzLogLevel;
@@ -223,7 +222,7 @@ SzLogging::SetDefaultOutput(SzLogOutput::Stderr()); // also safe at any time
 `SzLogRecord`, `SzLogOutput`, `SzLogCallbackOptions` and `SzLogRegistration`
 expose property-style accessors named like the C# properties they will become
 (`Level()`, `Module()`, `ThreadHash()`, `Message()`, `Timestamp()`, `ThreadID()`,
-`OutputType()`, `Path()`, `IsAppend()`, `MinLevel()`, `Format()`), as
+`Session()`, `OutputType()`, `Path()`, `IsAppend()`, `MinLevel()`, `Format()`), as
 `SzException::ErrorCode()` does; `SzLogging`'s own `Get*`/`Set*` functions
 stay functions (static members: `SzLogging::SetDefaultLogLevel(...)`).
 
@@ -232,45 +231,31 @@ stay functions (static members: `SzLogging::SetDefaultLogLevel(...)`).
 - **Concurrency (the v5 native contract)**: every `SzLogging` function may be
   called at any time, from any thread, also while an environment is running
   and logging (`libSzLogging.h`: "Every function in this API may be called at
-  any time from any thread"); there is no ordering requirement between
-  logging, registrations and the environment. SDK-side limits: sink changes
-  from inside an SDK callback throw (below); destroy a registration outside
-  any native log callback (below); `SetDefaultCallback` with a non-Legacy
-  format is two native calls, so a concurrent default-output/format change can
-  land between them; one `SzLogRegistration` object is not synchronized.
+  any time from any thread"), including from inside a callback; there is no
+  ordering requirement between logging, registrations and the environment.
+  One `SzLogRegistration` object is not synchronized.
 - **Callbacks** run synchronously on the logging thread: keep them fast, never
   call back into the engine, and note that exceptions they throw are caught and
-  discarded at the native boundary. Registering, setting the default callback
-  and changing the default output or format from inside an SDK callback throw
-  `SzConfigurationException` (not supported there by this binding yet).
-- **File output** (`SzLogOutput::File(path)`) is pre-opened by the SDK (creating
-  missing parent directories) and throws `SzBadInputException` naming the path if
-  it cannot be opened. 4.5.0 flushes it only when the output is replaced or at
-  exit (not at `Destroy()`); `SetDefaultOutput` resets the default format to
-  Legacy, so set the format afterwards.
-- **Registration lifetime**: destroying a registration outside any native log
-  callback unregisters it, waits until native confirms no invocation is in
-  flight, then frees the callback — safe at any time, also while an
-  environment is running, so there is no ordering requirement between
-  registrations and the environment. "Any native log callback" includes ones
-  this SDK did not register (raw C callbacks, other language bindings in the
-  process): there native's unregister does not wait and the SDK cannot detect
-  it, so destroying an SDK registration there is a use-after-free.
-  Registrations survive `Destroy()` and `Reinitialize()`.
-- **Leaks by design**: a replaced default callback, and a registration
-  destroyed from inside a callback, are leaked (this binding passes no native
-  release hook yet). A
-  registration leaked inside a callback also stays in native's sink list for
-  the rest of the process, keeping the effective level lowered to its level.
+  discarded at the native boundary. Do not destroy the environment from a
+  callback (native refuses it there, SENZ9820).
+- **Records** carry the UTC `Timestamp()`, the OS `ThreadID()` and the
+  `Session()` the line was logged for (`std::nullopt` for a process-level line).
+- **File output**: `SzLogOutput::File(path)` truncates, `AppendFile(path)`
+  appends; native creates missing parent directories, and a file it cannot open
+  throws `SzBadInputException` naming the path (the previous output is kept).
+  It is flushed when the output is replaced, at `Destroy()`, and at exit.
+  `SetDefaultOutput` keeps the default level and format.
+- **Registration lifetime** (the v5 release hook): native destroys each
+  callback exactly once, when it is removed and no invocation is in flight.
+  Destroying a registration outside any callback waits for invocations in
+  flight and destroys the callback before it returns; inside a callback it
+  returns at once and native destroys the callback when the last invocation
+  returns. A replaced default callback is destroyed the same way.
+  Registrations survive `Destroy()` and `Reinitialize()`;
+  `SzLogRegistration::SetLevel` changes a registration's level in place.
 - **Errors**: a negative native level/status maps like the Rust SDK: `-1`/`-2`
   → `SzBadInputException`, `-3` (process exit in progress) →
   `SzUnrecoverableException`, anything else → `SzException`.
-- **Needs Senzing >= 4.5.1 / 4.6.0** (final signatures present; throw
-  `SzConfigurationException` naming the native function until then):
-  `SzLogRegistration::SetLevel` / `Level`, `GetDefaultOutput` /
-  `GetDefaultFormat` / `GetDefaultLogLevel`, `SzLogOutput::AppendFile`,
-  `RegisterThreadLocalCallback` / `CaptureThreadLogs`, sink changes from inside a
-  callback; `SzLogRecord` timestamp / thread ID are `std::nullopt`.
 
 The full rules are documented at the top of `include/senzing/sdk/SzLogging.hpp`;
 `examples/sz_logging_demo.cpp` is a runnable walkthrough.
