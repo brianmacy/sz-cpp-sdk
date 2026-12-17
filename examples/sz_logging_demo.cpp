@@ -4,15 +4,14 @@
 // SzLogging is a static interface, independent of the environment: logging is
 // configured before the environment exists and the environment uses it.
 //
-// Shows the Senzing 4.5.0 lifecycle the usage rule requires:
-//   1. register a callback BEFORE the environment is built (Build() runs the
-//      native init), so initialization messages are captured and no engine
-//      thread is logging while the sink list changes;
-//   2. silence the default output (the callback is the only sink);
-//   3. run the engine -- SetDefaultLogLevel is safe at any time;
-//   4. destroy the registration (RAII; safe at any time, also while the
-//      environment runs), Destroy() the environment, then restore the default
-//      output.
+// Every SzLogging function may be called at any time, also while the
+// environment runs. The demo:
+//   1. registers a callback BEFORE the environment is built (Build() runs the
+//      native init), so initialization messages are captured;
+//   2. silences the default output (the callback is the only sink);
+//   3. runs the engine and changes the default level while it runs;
+//   4. destroys the registration (RAII) while the environment still runs,
+//      Destroy()s the environment, then restores the default output.
 // The callback only copies counters under a mutex: callbacks must be fast and
 // must never call back into the engine. SzLogging leads the C# SDK (which has
 // no logging API yet); the design follows the Rust SDK v4.5.0.
@@ -102,9 +101,9 @@ int main() {
             std::cout << "GetDefaultLogLevel: " << e.what() << "\n";
         }
 
-        // (4) Unregister (safe while the engine runs: native waits for any
-        // invocation in flight), then Destroy() and restore stderr once
-        // nothing else is logging.
+        // (4) Unregister while the engine still runs (native waits for any
+        // invocation in flight), then Destroy() and restore stderr (both
+        // setters are safe at any time).
         registration.reset();
         guard.Get().Destroy();
         SzLogging::SetDefaultOutput(SzLogOutput::Stderr());

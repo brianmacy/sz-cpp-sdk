@@ -217,7 +217,7 @@ auto& engine = env->GetEngine();                  // initialization messages are
 // ... use the engine; SzLogging::SetDefaultLogLevel(...) is safe at any time ...
 registration.reset();                             // safe at any time, env running or not
 env->Destroy();
-SzLogging::SetDefaultOutput(SzLogOutput::Stderr());
+SzLogging::SetDefaultOutput(SzLogOutput::Stderr()); // also safe at any time
 ```
 
 `SzLogRecord`, `SzLogOutput`, `SzLogCallbackOptions` and `SzLogRegistration`
@@ -229,25 +229,33 @@ stay functions (static members: `SzLogging::SetDefaultLogLevel(...)`).
 
 - **All state is native.** Each registration is its own native registration;
   the SDK keeps no registry, dispatcher or formatter.
-- **Senzing 4.5.0 usage rule** (documented, not enforced): register callbacks,
-  set the default callback, the default output or the default format only while
-  no engine threads run — before the environment is built (`Build()` runs the
-  native init) or after `Destroy()`. `SetDefaultLogLevel` /
-  `GetEffectiveLogLevel` and destroying a registration outside a callback are
-  safe at any time.
+- **Concurrency (the v5 native contract)**: every `SzLogging` function may be
+  called at any time, from any thread, also while an environment is running
+  and logging (`libSzLogging.h`: "Every function in this API may be called at
+  any time from any thread"); there is no ordering requirement between
+  logging, registrations and the environment. SDK-side limits: sink changes
+  from inside an SDK callback throw (below); destroy a registration outside
+  any native log callback (below); `SetDefaultCallback` with a non-Legacy
+  format is two native calls, so a concurrent default-output/format change can
+  land between them; one `SzLogRegistration` object is not synchronized.
 - **Callbacks** run synchronously on the logging thread: keep them fast, never
   call back into the engine, and note that exceptions they throw are caught and
-  discarded at the native boundary. Sink changes from inside a callback throw
-  `SzConfigurationException` on 4.5.0.
+  discarded at the native boundary. Registering, setting the default callback
+  and changing the default output or format from inside an SDK callback throw
+  `SzConfigurationException` (not supported there by this binding yet).
 - **File output** (`SzLogOutput::File(path)`) is pre-opened by the SDK (creating
   missing parent directories) and throws `SzBadInputException` naming the path if
   it cannot be opened. 4.5.0 flushes it only when the output is replaced or at
   exit (not at `Destroy()`); `SetDefaultOutput` resets the default format to
   Legacy, so set the format afterwards.
-- **Registration lifetime**: destroying a registration outside a callback
-  unregisters it and, once native confirms no invocation is in flight, frees
-  the callback — safe at any time, also while an environment is running, so
-  there is no ordering requirement between registrations and the environment.
+- **Registration lifetime**: destroying a registration outside any native log
+  callback unregisters it, waits until native confirms no invocation is in
+  flight, then frees the callback — safe at any time, also while an
+  environment is running, so there is no ordering requirement between
+  registrations and the environment. "Any native log callback" includes ones
+  this SDK did not register (raw C callbacks, other language bindings in the
+  process): there native's unregister does not wait and the SDK cannot detect
+  it, so destroying an SDK registration there is a use-after-free.
   Registrations survive `Destroy()` and `Reinitialize()`.
 - **Leaks by design**: a replaced default callback, and a registration
   destroyed from inside a callback, are leaked (this binding passes no native

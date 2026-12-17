@@ -2,10 +2,9 @@
 // libSzLogging (no mocks). Port of the Rust SDK's tests/sz_logging_test.rs
 // (sz-rust-sdk v4.5.0); C# has no SzLogging yet.
 //
-// Written for the Senzing 4.5.0 API and its usage rule: registering and
-// default-output changes happen only while nothing else logs (no engine is
-// initialized, or before init / after Destroy()); destroying a registration
-// outside a callback is safe at any time. Logging is process-global
+// Written for the v5 native contract (libSzLogging.h): every function may be
+// called at any time from any thread, also while an environment is running and
+// logging. Logging is process-global
 // native state, so every fixture silences the default output on SetUp and
 // resets output, format and level on TearDown (CTest also runs each test in its
 // own process).
@@ -25,6 +24,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -795,7 +795,7 @@ TEST_F(SzLoggingNativeTest, TestExceptionsInCallbackDoNotCrossFfi) {
     EXPECT_EQ(calls->load(), 2);
 }
 
-// ---- engine lifecycle (the 4.5.0 usage rule) ----
+// ---- engine lifecycle: logging alongside a running environment ----
 
 class SzLoggingEngineTest : public senzing::sdk::test::SzTestRepo {
 protected:
@@ -824,10 +824,13 @@ TEST_F(SzLoggingEngineTest, TestLoggingIndependentOfEnvironment) {
     auto env = NewEnvironment("sz-cpp-logging-env");
     EXPECT_EQ(SzLogging::GetEffectiveLogLevel(), SzLogLevel::Warn)
         << "the environment uses the logging configured outside it";
+    (void)env->GetEngine();
+    EmitError("env-live");  // a default-output change while the env runs
+    EXPECT_EQ(collector->Messages("env-live").size(), 1U)
+        << "delivered while the environment runs";
     env->Destroy();
 
-    // After Destroy: logging still works, and changing registrations is what
-    // the 4.5.0 usage rule allows.
+    // After Destroy: logging still works.
     EmitError("after-destroy");
     EXPECT_EQ(collector->Messages("after-destroy").size(), 1U)
         << "registrations outlive Destroy()";
@@ -913,26 +916,64 @@ TEST_F(SzLoggingEngineTest, TestConcurrentDeliveryToStableRegistration) {
     EXPECT_GT(threads.size(), 1U) << "delivered from several threads";
 }
 
+/// Records, when the callback (the std::function) is freed, whether its
+/// blocked invocation had already exited: 1 = freed before, 2 = freed after.
+struct FreeProbe {
+    FreeProbe(std::shared_ptr<std::atomic<bool>> exitedFlag,
+              std::shared_ptr<std::atomic<int>> freedState)
+        : exited(std::move(exitedFlag)), freed(std::move(freedState)) {}
+    ~FreeProbe() { freed->store(exited->load() ? 2 : 1); }
+    FreeProbe(const FreeProbe&) = delete;
+    FreeProbe& operator=(const FreeProbe&) = delete;
+
+    std::shared_ptr<std::atomic<bool>> exited;
+    std::shared_ptr<std::atomic<int>> freed;
+};
+
+/// What the blocking callback shares with the test.
+struct BlockState {
+    std::atomic<int> calls{0};
+    std::atomic<bool> armed{false};    // block the next invocation
+    std::atomic<bool> entered{false};  // a blocked invocation is running
+    std::mutex mutex;
+    std::condition_variable released;
+    bool open = false;  // the latch (guarded by mutex)
+    std::thread::id mainThread;
+};
+
 /// Destroying a registration outside any callback is safe while an environment
 /// runs and its threads are logging (no ordering requirement with the
-/// environment): once the destructor returns native guarantees the callback is
-/// not running and is never invoked again, so the std::function (and what it
-/// captured) has been freed and the callback count stops. ASan checks the
-/// absence of a use-after-free.
+/// environment), and the destructor WAITS for an invocation in flight: one
+/// invocation is blocked on a latch inside the callback on an engine thread
+/// while the main thread destroys the registration; a helper thread releases
+/// the latch after a delay. The destructor must return only after that
+/// invocation exited, and the std::function must be freed after it exited.
+/// The callback is never invoked afterwards. ASan checks for a use-after-free.
 TEST_F(SzLoggingEngineTest, TestDestroyRegistrationWhileEngineLogs) {
     constexpr int kThreads = 4;
     constexpr int kRecordsAfterDestroy = 20;
-    auto calls = std::make_shared<std::atomic<int>>(0);
-    auto freed = std::make_shared<std::atomic<bool>>(false);
-    auto dropFlag = std::make_shared<DropFlag>(freed);
+    constexpr auto kReleaseDelay = std::chrono::milliseconds(200);
+    auto state = std::make_shared<BlockState>();
+    state->mainThread = std::this_thread::get_id();
+    auto exited = std::make_shared<std::atomic<bool>>(false);
+    auto freed = std::make_shared<std::atomic<int>>(0);
+    auto probe = std::make_shared<FreeProbe>(exited, freed);
     auto registration = SzLogging::RegisterCallback(
-        SzLogLevel::Trace,
-        [calls, dropFlag](const SzLogRecord&) { calls->fetch_add(1); });
-    dropFlag.reset();  // the callback now holds the only reference
+        SzLogLevel::Trace, [state, exited, probe](const SzLogRecord&) {
+            state->calls.fetch_add(1);
+            if (std::this_thread::get_id() == state->mainThread ||
+                !state->armed.exchange(false)) {
+                return;
+            }
+            state->entered.store(true);
+            std::unique_lock<std::mutex> lock(state->mutex);
+            state->released.wait(lock, [&state] { return state->open; });
+            exited->store(true);
+        });
+    probe.reset();  // the callback now holds the only reference
     senzing::sdk::test::BootstrapDefaultConfig(settings_, {"TEST"});
     auto env = NewEnvironment("sz-cpp-logging-destroy-live");
     SzEngine& engine = env->GetEngine();
-    const int afterInit = calls->load();  // init logged at TRACE
 
     // Workers add records until told to stop, so the registration is
     // destroyed while they are logging.
@@ -958,15 +999,36 @@ TEST_F(SzLoggingEngineTest, TestDestroyRegistrationWhileEngineLogs) {
             }
         });
     }
-    // Wait until the workers' own records reached the callback.
-    while ((added.load() < kThreads || calls->load() == afterInit) &&
-           failures.load() == 0) {
+    // Block one invocation from the workers' own logging.
+    while (added.load() < kThreads && failures.load() == 0) {
         std::this_thread::yield();
     }
-    registration.reset();  // outside any callback, engine threads logging
-    EXPECT_TRUE(freed->load())
-        << "the std::function is freed before the destructor returns";
-    const int atDestroy = calls->load();
+    state->armed.store(true);
+    while (!state->entered.load() && failures.load() == 0) {
+        std::this_thread::yield();
+    }
+    ASSERT_TRUE(state->entered.load()) << "no invocation was blocked";
+
+    std::thread releaser([&state, kReleaseDelay] {
+        std::this_thread::sleep_for(kReleaseDelay);
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            state->open = true;
+        }
+        state->released.notify_all();
+    });
+    const auto before = std::chrono::steady_clock::now();
+    registration.reset();  // outside any callback, one invocation in flight
+    const auto waited = std::chrono::steady_clock::now() - before;
+    EXPECT_TRUE(exited->load())
+        << "the destructor returned while the invocation was still running";
+    EXPECT_EQ(freed->load(), 2)
+        << "the std::function must be freed after the invocation exited "
+           "(0 = not freed, 1 = freed before it exited)";
+    EXPECT_GE(waited, kReleaseDelay / 2) << "the destructor did not wait";
+    releaser.join();
+    const int atDestroy = state->calls.load();
+
     const int addedAtDestroy = added.load();
     while (added.load() < addedAtDestroy + kRecordsAfterDestroy &&
            failures.load() == 0) {
@@ -979,13 +1041,13 @@ TEST_F(SzLoggingEngineTest, TestDestroyRegistrationWhileEngineLogs) {
     env->Destroy();
 
     EXPECT_EQ(failures.load(), 0);
-    EXPECT_GT(atDestroy, afterInit)
-        << "the callback ran while the workers logged";
-    EXPECT_EQ(calls->load(), atDestroy) << "never invoked after destruction";
-    std::cerr << "destroyed after " << atDestroy - afterInit
-              << " worker callbacks (" << addedAtDestroy << " records); "
-              << added.load() - addedAtDestroy
-              << " records added after destruction\n";
+    EXPECT_EQ(state->calls.load(), atDestroy)
+        << "never invoked after destruction";
+    std::cerr
+        << "destructor waited "
+        << std::chrono::duration_cast<std::chrono::milliseconds>(waited).count()
+        << " ms; " << added.load() - addedAtDestroy
+        << " records added after destruction\n";
 }
 
 /// SetDefaultLogLevel before the first initialization is user configuration:

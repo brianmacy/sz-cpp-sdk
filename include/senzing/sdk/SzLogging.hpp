@@ -39,17 +39,24 @@
 //   version detection. On 4.5.0, SzLogRecord::ThreadHash() is the per-thread
 //   handle (it is in every record's module).
 //
-// THE SENZING 4.5.0 USAGE RULE (documented, not enforced)
-//   Register callbacks, set the default callback, the default output or the
-//   default format ONLY while no engine threads are running: before the first
-//   engine initialization (Build(), which runs SzEnvironment_init) or after
-//   SzEnvironment::Destroy(). SetDefaultLogLevel, GetEffectiveLogLevel and
-//   destroying a registration outside any callback (see CALLBACK LIFETIME) are
-//   safe at any time. Joining your own worker threads
-//   is not enough: engine initialization starts Senzing's lock-watcher thread,
-//   which logs on its own until Destroy(). Why: in 4.5.0 these calls rebuild
-//   native's sink list without synchronizing with threads that are logging. The
-//   full concurrency guarantees need the GDEV-4960 native fix.
+// CONCURRENCY (the v5 native contract)
+//   Every SzLogging function may be called at any time, from any thread,
+//   including while an environment is running and its threads are logging:
+//   native registers, unregisters and replaces the default output safely
+//   against concurrent log delivery (libSzLogging.h: "Every function in this
+//   API may be called at any time from any thread"). There is no ordering
+//   requirement between logging, registrations and the environment. The SDK's
+//   own limits:
+//   - Inside a callback registered through this SDK, registering, setting the
+//     default callback and changing the default output or format throw
+//     SzConfigurationException (see CALLBACK RULES).
+//   - Destroy a registration OUTSIDE ANY native log callback (see CALLBACK
+//     LIFETIME).
+//   - SetDefaultCallback with a format other than Legacy is two native calls
+//     (the callback, then the format); a default output or format set
+//     concurrently from another thread can land between them.
+//   - One SzLogRegistration object is not synchronized: do not destroy it or
+//     call its methods from two threads at once.
 //
 // ENGINE INITIALIZATION
 //   Each initialization (SzEnvironment_init and the process-level *_init
@@ -72,23 +79,30 @@
 //   - Do not call engine, config, config-manager, product or diagnostic methods
 //     from a callback: some messages are logged while the engine holds internal
 //     locks, so re-entering it can deadlock.
-//   - Inside a callback, registering, setting a default callback and changing
-//     the default output or format throw SzConfigurationException on 4.5.0
-//     (native would rebuild the sink list it is iterating). SetDefaultLogLevel
-//     and GetEffectiveLogLevel are allowed.
+//   - Inside a callback registered through this SDK, registering, setting a
+//     default callback and changing the default output or format throw
+//     SzConfigurationException: this binding does not support them there
+//     (SZ-FUTURE). SetDefaultLogLevel and GetEffectiveLogLevel are allowed.
 //   - An exception thrown by a callback is caught at the native boundary and
 //     discarded; it never propagates into native code.
 //
 // CALLBACK LIFETIME
-//   - Destroying a registration OUTSIDE any callback unregisters it, waits for
-//     invocations in flight on other threads, and then destroys the
-//     std::function (and everything it captured) before the destructor
+//   - Destroying a registration OUTSIDE ANY native log callback unregisters
+//     it, waits for invocations in flight on other threads, and then destroys
+//     the std::function (and everything it captured) before the destructor
 //     returns: native guarantees the callback is not running on any thread and
 //     is never invoked again. This holds at any time, also while an
 //     environment is running and its threads are logging, so there is no
 //     ordering requirement between registrations and the environment. (During
 //     process exit native refuses to unregister; the std::function is then
 //     leaked.)
+//   - "Any native log callback" includes callbacks this SDK did not register:
+//     raw C callbacks and other language bindings in the same process. Inside
+//     one of those, native's unregister returns without waiting
+//     (libSzLogging.h CALLBACK LIFETIME), but the SDK cannot tell it is inside
+//     a callback, so it frees the std::function while invocations on other
+//     threads may still be running it: a use-after-free. Never destroy an SDK
+//     registration from inside a foreign log callback.
 //   - Destroying a registration INSIDE a callback (its own or another's)
 //     deactivates it at once, so it is not called again, but leaves the native
 //     registration in place and LEAKS the std::function: invocations may still
@@ -100,7 +114,8 @@
 //     for it (the SDK then drops them), a lasting cost at TRACE/DEBUG. Once the
 //     native release hook ships, native frees it after its last invocation
 //     instead.
-//   - "Inside a callback" means inside a callback registered through THIS SDK.
+//   - The SDK detects only its own callbacks: below, "inside a callback" means
+//     inside a callback registered through THIS SDK.
 //   - A default callback (SetDefaultCallback) is LEAKED when it is replaced:
 //     this binding passes no release hook, and freeing it would require the SDK
 //     to track which callback is the current default. Set it once.
@@ -560,16 +575,19 @@ using SzLogCallback = std::function<void(const SzLogRecord&)>;
 /// A live native callback registration, owned through std::unique_ptr (so it is
 /// move-only). Destroying it unregisters the callback (RAII):
 ///
-/// - Outside any callback, the destructor calls SzLogging_unregisterCallback
-///   and then destroys the std::function before it returns.
-/// - Inside a callback, the destructor deactivates the callback (it is not
+/// - Outside any native log callback, the destructor calls
+///   SzLogging_unregisterCallback (which waits for invocations in flight) and
+///   then destroys the std::function before it returns.
+/// - Inside a callback registered through this SDK, the destructor deactivates
+/// the callback (it is not
 ///   called again) and leaks it, leaving the native registration in place (see
 ///   the CALLBACK LIFETIME notes at the top of this header).
 ///
-/// Destroying it outside a callback is safe at any time, also while an
-/// environment is running: there is no ordering requirement with the
-/// environment. Keep the returned pointer in a named variable: discarding it
-/// unregisters the callback immediately.
+/// Destroying it outside any native log callback is safe at any time, also
+/// while an environment is running: there is no ordering requirement with the
+/// environment (never destroy it inside a callback registered by other code;
+/// see CALLBACK LIFETIME). Keep the returned pointer in a named variable:
+/// discarding it unregisters the callback immediately.
 class SzLogRegistration {
 public:
     /// Unregisters the callback unless Unregister() or Leak() already ran.
@@ -657,11 +675,9 @@ private:
 /// registration is its own native registration. Binds the Senzing 4.5.0 API;
 /// functions that need Senzing >= 4.5.1 / 4.6.0 throw SzConfigurationException.
 ///
-/// Senzing 4.5.0 usage rule: register callbacks, set the default callback, the
-/// default output or the default format only while no engine threads are
-/// running (before the first engine initialization or after Destroy()).
-/// SetDefaultLogLevel, GetEffectiveLogLevel and destroying a registration
-/// outside any callback are safe at any time.
+/// Every function may be called at any time, from any thread, also while an
+/// environment is running and logging (the v5 native contract; see
+/// CONCURRENCY at the top of this header for the SDK's own limits).
 class SzLogging final {
 public:
     SzLogging() = delete;

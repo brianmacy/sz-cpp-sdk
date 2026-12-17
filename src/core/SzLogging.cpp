@@ -10,17 +10,23 @@
 // to native as `user_data`, with detail::OnLogCallback as the entry point.
 //
 // The only SDK-side state is (1) a per-thread callback depth
-// (InsideLogCallback), the minimum needed for soundness on 4.5.0: native
-// neither drains nor tolerates sink changes made from inside a callback, so the
-// SDK must know when a destruction or a sink change happens there; and (2) a
-// never-read list of intentionally leaked slots (ParkLeakedSlot) that keeps
-// them reachable so LeakSanitizer does not report the documented 4.5.0 leaks.
+// (InsideLogCallback): native's unregister does not wait when called from
+// inside a callback, so the SDK must not free a slot there, and this binding
+// refuses sink changes there (SZ-FUTURE); and (2) a never-read list of
+// intentionally leaked slots (ParkLeakedSlot) that keeps them reachable so
+// LeakSanitizer does not report the documented leaks. Both are thread-safe
+// (thread_local; a mutex), so every function may run concurrently, as native
+// allows (libSzLogging.h: "Every function in this API may be called at any
+// time from any thread"). The depth sees only this SDK's callbacks: a
+// registration destroyed inside a FOREIGN callback (raw C, another binding)
+// is freed without native waiting, which the public docs forbid.
 //
 // FFI ownership: native copies nothing it is given except the callback pointer
 // and `user_data`; the CallbackSlot is owned by the SDK and freed only after
 // SzLogging_unregisterCallback returned outside any callback (or deliberately
-// leaked). `module`/`message` strings passed to OnLogCallback are native-owned,
-// UTF-8, NUL-terminated and valid only for the call. File paths are passed as
+// leaked: inside an SDK callback, or on -3 during process exit).
+// `module`/`message` strings passed to OnLogCallback are native-owned, UTF-8,
+// NUL-terminated and valid only for the call. File paths are passed as
 // NUL-terminated UTF-8 (std::filesystem::path::u8string(), on every platform,
 // as the Rust SDK does); native copies them.
 //
@@ -121,8 +127,10 @@ void ReleaseSlot(void* handle, CallbackSlot* slot) noexcept {
     }
     // Outside any callback, a 0 return means the callback is not running on
     // any thread and is never invoked again, at any point in the environment's
-    // life (libSzLogging.h CALLBACK LIFETIME). -3 (process exit in progress)
-    // leaves it registered, so the slot must stay valid: leak it.
+    // life (libSzLogging.h CALLBACK LIFETIME). Inside a FOREIGN callback (not
+    // detectable here) native returns 0 without waiting; the docs forbid it.
+    // -3 (process exit in progress) leaves it registered, so the slot must
+    // stay valid: leak it.
     if (SzLogging_unregisterCallback(handle) == kUnregisterExitInProgress) {
         ParkLeakedSlot(slot);
         return;
