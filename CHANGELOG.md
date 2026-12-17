@@ -28,12 +28,21 @@ used `4.3.0` for the mirrored C# SDK API version instead.
   no longer includes `SzLogging.hpp`. Migration:
   `env->GetLogging().SetDefaultLogLevel(level)` becomes
   `SzLogging::SetDefaultLogLevel(level)`, and `logging.RegisterCallback(..)`
-  becomes `SzLogging::RegisterCallback(..)`. The registration-lifetime rules of
-  the Senzing 4.5.0 binding (no native release hook) are unchanged.
+  becomes `SzLogging::RegisterCallback(..)`.
+- **No ordering between registrations and the environment.** Destroying an
+  `SzLogRegistration` outside any callback is safe at any time, also while an
+  environment is running and logging: the v5 native contract
+  (`libSzLogging.h`, CALLBACK LIFETIME) guarantees that once
+  `SzLogging_unregisterCallback` returns 0 the callback is not running on any
+  thread and is never invoked again. The "declare the registration before the
+  environment / call `Destroy()` first" rule is dropped from the docs and the
+  example. When native refuses to unregister during process exit (`-3`), the
+  callback is now leaked instead of freed. Destroying a registration inside a
+  callback, and replacing a default callback, still leak the callback (this
+  binding passes no release hook yet). New test
+  `SzLoggingEngineTest.TestDestroyRegistrationWhileEngineLogs`.
   `SzCoreLoggingTest` / `SzCoreLoggingEngineTest` are renamed
   `SzLoggingNativeTest` / `SzLoggingEngineTest` (`test/SzLoggingNativeTest.cpp`).
-- The test binary links `GTest::gtest_main` only (it brings `GTest::gtest`),
-  which removes Apple ld's "ignoring duplicate libraries: libgtest.a" warning.
 
 ### Removed
 

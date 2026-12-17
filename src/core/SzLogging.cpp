@@ -101,23 +101,32 @@ void ParkLeakedSlot(CallbackSlot* slot) noexcept {
     }
 }
 
+/// SzLogging_unregisterCallback's return during process exit (static
+/// destruction): nothing is removed and the callback may still be invoked.
+constexpr int kUnregisterExitInProgress = -3;
+
 /// Unregisters `handle` and frees `slot`, or, inside a callback, deactivates
 /// and leaks it. Called exactly once per accepted registration.
 void ReleaseSlot(void* handle, CallbackSlot* slot) noexcept {
     slot->active.store(false, std::memory_order_release);
     if (InsideLogCallback()) {
-        // 4.5.0: unregistering here rebuilds the sink list native is iterating
-        // on this thread, and the callback may still be running here or on
-        // other threads. Leave the (now inactive) native registration in place
-        // and leak the slot.
+        // The callback may still be running here or on other threads, and this
+        // binding passes native no release hook, so the SDK cannot tell when
+        // the last invocation returns. Leave the (now inactive) native
+        // registration in place and leak the slot.
         // SZ-FUTURE(SzLogging_registerCallbackEx release): unregister, and
         // native releases the slot after its last invocation.
         ParkLeakedSlot(slot);
         return;
     }
-    SzLogging_unregisterCallback(handle);
-    // Nothing can call the callback any more: on 4.5.0 the documented usage
-    // rule guarantees no invocation is in flight.
+    // Outside any callback, a 0 return means the callback is not running on
+    // any thread and is never invoked again, at any point in the environment's
+    // life (libSzLogging.h CALLBACK LIFETIME). -3 (process exit in progress)
+    // leaves it registered, so the slot must stay valid: leak it.
+    if (SzLogging_unregisterCallback(handle) == kUnregisterExitInProgress) {
+        ParkLeakedSlot(slot);
+        return;
+    }
     delete slot;
 }
 

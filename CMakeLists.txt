@@ -267,7 +267,7 @@ if(SZ_CPP_SDK_BUILD_TESTS)
         "${CMAKE_CURRENT_SOURCE_DIR}/test"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/core")
     target_link_libraries(sz_cpp_sdk_tests
-        PRIVATE sz_cpp_sdk GTest::gtest_main
+        PRIVATE sz_cpp_sdk GTest::gtest GTest::gtest_main
                 nlohmann_json::nlohmann_json)
 
     # The fixture builds a fresh SQLite repo per test by applying the shipped

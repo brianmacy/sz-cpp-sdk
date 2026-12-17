@@ -2,9 +2,10 @@
 // libSzLogging (no mocks). Port of the Rust SDK's tests/sz_logging_test.rs
 // (sz-rust-sdk v4.5.0); C# has no SzLogging yet.
 //
-// Written for the Senzing 4.5.0 API and its usage rule: registrations and
+// Written for the Senzing 4.5.0 API and its usage rule: registering and
 // default-output changes happen only while nothing else logs (no engine is
-// initialized, or before init / after Destroy()). Logging is process-global
+// initialized, or before init / after Destroy()); destroying a registration
+// outside a callback is safe at any time. Logging is process-global
 // native state, so every fixture silences the default output on SetUp and
 // resets output, format and level on TearDown (CTest also runs each test in its
 // own process).
@@ -853,7 +854,7 @@ TEST_F(SzLoggingEngineTest, TestEngineMessagesAcrossInitAndDestroy) {
         "TEST", "LOGGING_1",
         R"({"NAME_FULL": "Robert Smith", "EMAIL_ADDRESS": "bsmith@example.com"})");
     env->Destroy();
-    registration.reset();  // after Destroy: nothing else logs
+    registration.reset();
 
     const auto entries = collector->Take();
     std::cerr << "captured " << entries.size() << " engine records at TRACE\n";
@@ -910,6 +911,81 @@ TEST_F(SzLoggingEngineTest, TestConcurrentDeliveryToStableRegistration) {
     std::cerr << "captured " << entries.size() << " records from "
               << threads.size() << " threads\n";
     EXPECT_GT(threads.size(), 1U) << "delivered from several threads";
+}
+
+/// Destroying a registration outside any callback is safe while an environment
+/// runs and its threads are logging (no ordering requirement with the
+/// environment): once the destructor returns native guarantees the callback is
+/// not running and is never invoked again, so the std::function (and what it
+/// captured) has been freed and the callback count stops. ASan checks the
+/// absence of a use-after-free.
+TEST_F(SzLoggingEngineTest, TestDestroyRegistrationWhileEngineLogs) {
+    constexpr int kThreads = 4;
+    constexpr int kRecordsAfterDestroy = 20;
+    auto calls = std::make_shared<std::atomic<int>>(0);
+    auto freed = std::make_shared<std::atomic<bool>>(false);
+    auto dropFlag = std::make_shared<DropFlag>(freed);
+    auto registration = SzLogging::RegisterCallback(
+        SzLogLevel::Trace,
+        [calls, dropFlag](const SzLogRecord&) { calls->fetch_add(1); });
+    dropFlag.reset();  // the callback now holds the only reference
+    senzing::sdk::test::BootstrapDefaultConfig(settings_, {"TEST"});
+    auto env = NewEnvironment("sz-cpp-logging-destroy-live");
+    SzEngine& engine = env->GetEngine();
+    const int afterInit = calls->load();  // init logged at TRACE
+
+    // Workers add records until told to stop, so the registration is
+    // destroyed while they are logging.
+    std::atomic<bool> stop{false};
+    std::atomic<int> added{0};
+    std::atomic<int> failures{0};
+    std::vector<std::thread> workers;
+    for (int t = 0; t < kThreads; ++t) {
+        workers.emplace_back([&engine, &stop, &added, &failures, t] {
+            for (int i = 0; !stop.load(); ++i) {
+                const std::string id =
+                    "LIVE_" + std::to_string(t) + "_" + std::to_string(i);
+                const std::string json = R"({"NAME_FULL": "Robert Smith )" +
+                                         std::to_string(t) + " " +
+                                         std::to_string(i) + R"("})";
+                try {
+                    engine.AddRecord("TEST", id, json);
+                    ++added;
+                } catch (const SzException&) {
+                    ++failures;
+                    return;
+                }
+            }
+        });
+    }
+    // Wait until the workers' own records reached the callback.
+    while ((added.load() < kThreads || calls->load() == afterInit) &&
+           failures.load() == 0) {
+        std::this_thread::yield();
+    }
+    registration.reset();  // outside any callback, engine threads logging
+    EXPECT_TRUE(freed->load())
+        << "the std::function is freed before the destructor returns";
+    const int atDestroy = calls->load();
+    const int addedAtDestroy = added.load();
+    while (added.load() < addedAtDestroy + kRecordsAfterDestroy &&
+           failures.load() == 0) {
+        std::this_thread::yield();
+    }
+    stop.store(true);
+    for (auto& worker : workers) {
+        worker.join();
+    }
+    env->Destroy();
+
+    EXPECT_EQ(failures.load(), 0);
+    EXPECT_GT(atDestroy, afterInit)
+        << "the callback ran while the workers logged";
+    EXPECT_EQ(calls->load(), atDestroy) << "never invoked after destruction";
+    std::cerr << "destroyed after " << atDestroy - afterInit
+              << " worker callbacks (" << addedAtDestroy << " records); "
+              << added.load() - addedAtDestroy
+              << " records added after destruction\n";
 }
 
 /// SetDefaultLogLevel before the first initialization is user configuration:
@@ -971,7 +1047,7 @@ TEST_F(SzLoggingEngineTest, TestRegistrationSurvivesReinitialize) {
                      R"({"NAME_FULL": "Robert Smith", "PHONE_NUMBER": "555"})");
     const auto afterReinit = collector->Take();
     env->Destroy();
-    registration.reset();  // after Destroy: nothing else logs
+    registration.reset();
 
     std::cerr << "captured " << afterReinit.size()
               << " records after Reinitialize()\n";

@@ -40,11 +40,12 @@
 //   handle (it is in every record's module).
 //
 // THE SENZING 4.5.0 USAGE RULE (documented, not enforced)
-//   Change registrations, the default callback, the default output or the
+//   Register callbacks, set the default callback, the default output or the
 //   default format ONLY while no engine threads are running: before the first
 //   engine initialization (Build(), which runs SzEnvironment_init) or after
-//   SzEnvironment::Destroy(). SetDefaultLogLevel and
-//   GetEffectiveLogLevel are safe at any time. Joining your own worker threads
+//   SzEnvironment::Destroy(). SetDefaultLogLevel, GetEffectiveLogLevel and
+//   destroying a registration outside any callback (see CALLBACK LIFETIME) are
+//   safe at any time. Joining your own worker threads
 //   is not enough: engine initialization starts Senzing's lock-watcher thread,
 //   which logs on its own until Destroy(). Why: in 4.5.0 these calls rebuild
 //   native's sink list without synchronizing with threads that are logging. The
@@ -79,27 +80,20 @@
 //     discarded; it never propagates into native code.
 //
 // CALLBACK LIFETIME
-//   - Destroying a registration OUTSIDE any callback unregisters it and then
-//     destroys the std::function (and everything it captured) before the
-//     destructor returns. On 4.5.0 the usage rule guarantees no invocation is
-//     in flight -- provided the registration is destroyed before the first
-//     engine initialization or after Destroy().
-//   - Mind the scope-exit order: locals are destroyed in reverse order of
-//     declaration, so a registration declared AFTER the environment is
-//     destroyed FIRST, while the engine is still initialized and may be logging
-//     on its own threads (on 4.5.0: a use-after-free). Declare the registration
-//     variable BEFORE the environment, or call SzEnvironment::Destroy()
-//     explicitly before the registration goes out of scope:
-//
-//       std::unique_ptr<senzing::sdk::SzLogRegistration> registration;
-//       registration = senzing::sdk::SzLogging::RegisterCallback(...);
-//       auto env = SzCoreEnvironment::NewBuilder()...Build();
-//       // scope exit: env is destroyed (Destroy()) before registration
-//
+//   - Destroying a registration OUTSIDE any callback unregisters it, waits for
+//     invocations in flight on other threads, and then destroys the
+//     std::function (and everything it captured) before the destructor
+//     returns: native guarantees the callback is not running on any thread and
+//     is never invoked again. This holds at any time, also while an
+//     environment is running and its threads are logging, so there is no
+//     ordering requirement between registrations and the environment. (During
+//     process exit native refuses to unregister; the std::function is then
+//     leaked.)
 //   - Destroying a registration INSIDE a callback (its own or another's)
 //     deactivates it at once, so it is not called again, but leaves the native
-//     registration in place and LEAKS the std::function: on 4.5.0 unregistering
-//     there would rebuild the sink list native is iterating. The leaked native
+//     registration in place and LEAKS the std::function: invocations may still
+//     be running on other threads, and this binding passes native no release
+//     hook, so it cannot tell when they end. The leaked native
 //     registration stays in native's sink list for the REST OF THE PROCESS: it
 //     keeps the effective level (GetEffectiveLogLevel) lowered to its minimum
 //     level, and native keeps formatting every message at or above that level
@@ -108,8 +102,8 @@
 //     instead.
 //   - "Inside a callback" means inside a callback registered through THIS SDK.
 //   - A default callback (SetDefaultCallback) is LEAKED when it is replaced:
-//     4.5.0 has no release hook, and freeing it would require the SDK to track
-//     which callback is the current default. Set it once.
+//     this binding passes no release hook, and freeing it would require the SDK
+//     to track which callback is the current default. Set it once.
 //   - Captured objects must not throw from their destructors (a throwing
 //     destructor terminates the process, as everywhere in C++).
 #ifndef SENZING_SDK_SZLOGGING_HPP
@@ -572,10 +566,10 @@ using SzLogCallback = std::function<void(const SzLogRecord&)>;
 ///   called again) and leaks it, leaving the native registration in place (see
 ///   the CALLBACK LIFETIME notes at the top of this header).
 ///
-/// On Senzing 4.5.0, destroy it only while nothing else logs (the usage rule):
-/// declare the variable BEFORE the environment so it is destroyed after it, or
-/// call SzEnvironment::Destroy() first. Keep the returned pointer in a named
-/// variable: discarding it unregisters the callback immediately.
+/// Destroying it outside a callback is safe at any time, also while an
+/// environment is running: there is no ordering requirement with the
+/// environment. Keep the returned pointer in a named variable: discarding it
+/// unregisters the callback immediately.
 class SzLogRegistration {
 public:
     /// Unregisters the callback unless Unregister() or Leak() already ran.
@@ -663,10 +657,11 @@ private:
 /// registration is its own native registration. Binds the Senzing 4.5.0 API;
 /// functions that need Senzing >= 4.5.1 / 4.6.0 throw SzConfigurationException.
 ///
-/// Senzing 4.5.0 usage rule: change registrations, the default callback, the
+/// Senzing 4.5.0 usage rule: register callbacks, set the default callback, the
 /// default output or the default format only while no engine threads are
 /// running (before the first engine initialization or after Destroy()).
-/// SetDefaultLogLevel and GetEffectiveLogLevel are safe at any time.
+/// SetDefaultLogLevel, GetEffectiveLogLevel and destroying a registration
+/// outside any callback are safe at any time.
 class SzLogging final {
 public:
     SzLogging() = delete;
@@ -704,8 +699,8 @@ public:
     /// SzLogging_setDefaultFormatter for a format other than Legacy).
     ///
     /// There is no handle: the callback stays until SetDefaultOutput or another
-    /// SetDefaultCallback replaces it. On Senzing 4.5.0 the replaced callback
-    /// is LEAKED (there is no release hook), so set a default callback once.
+    /// SetDefaultCallback replaces it. The replaced callback is LEAKED (this
+    /// binding passes no release hook), so set a default callback once.
     ///
     /// Throws SzBadInputException for an empty callback or an out-of-range
     /// level/format; SzConfigurationException when called from inside a log

@@ -10,8 +10,9 @@
 //      thread is logging while the sink list changes;
 //   2. silence the default output (the callback is the only sink);
 //   3. run the engine -- SetDefaultLogLevel is safe at any time;
-//   4. Destroy() the environment, THEN destroy the registration (RAII) and
-//      restore the default output.
+//   4. destroy the registration (RAII; safe at any time, also while the
+//      environment runs), Destroy() the environment, then restore the default
+//      output.
 // The callback only copies counters under a mutex: callbacks must be fast and
 // must never call back into the engine. SzLogging leads the C# SDK (which has
 // no logging API yet); the design follows the Rust SDK v4.5.0.
@@ -57,17 +58,12 @@ int main() {
     using senzing::sdk::SzLogLevel;
     using senzing::sdk::SzLogOutput;
     using senzing::sdk::SzLogRecord;
-    using senzing::sdk::SzLogRegistration;
 
-    // Declared BEFORE the environment: locals are destroyed in reverse order,
-    // so even on an exception the environment is destroyed (Destroy()) before
-    // the registration -- never unregister while the engine may be logging.
-    std::unique_ptr<SzLogRegistration> registration;
     try {
         // (1)+(2) Before the environment is built: register, silence stderr.
         // SzLogging needs no environment and no native initialization.
         auto stats = std::make_shared<LogStats>();
-        registration = SzLogging::RegisterCallback(
+        auto registration = SzLogging::RegisterCallback(
             SzLogCallbackOptions(SzLogLevel::Trace)
                 .WithFormat(SzLogFormat::Bare),
             [stats](const SzLogRecord& record) {
@@ -106,10 +102,11 @@ int main() {
             std::cout << "GetDefaultLogLevel: " << e.what() << "\n";
         }
 
-        // (4) Destroy first, then unregister and restore stderr: nothing else
-        // is logging now, so changing sinks is allowed on 4.5.0.
-        guard.Get().Destroy();
+        // (4) Unregister (safe while the engine runs: native waits for any
+        // invocation in flight), then Destroy() and restore stderr once
+        // nothing else is logging.
         registration.reset();
+        guard.Get().Destroy();
         SzLogging::SetDefaultOutput(SzLogOutput::Stderr());
         SzLogging::SetDefaultLogLevel(SzLogLevel::Error);
 

@@ -211,12 +211,12 @@ auto registration = SzLogging::RegisterCallback(  // RAII: destroying it unregis
     SzLogLevel::Info,                             // options default to the Bare format
     [](const SzLogRecord& r) {                    // may run concurrently on many threads
         std::cerr << r.Level() << " " << r.Module() << ": " << r << "\n";  // << r: the message
-    });                                           // declared BEFORE env: destroyed after it
+    });
 auto env = senzing::sdk::core::SzCoreEnvironment::NewBuilder()/* ... */.Build();
 auto& engine = env->GetEngine();                  // initialization messages are captured
 // ... use the engine; SzLogging::SetDefaultLogLevel(...) is safe at any time ...
+registration.reset();                             // safe at any time, env running or not
 env->Destroy();
-registration.reset();                             // after Destroy: nothing else is logging
 SzLogging::SetDefaultOutput(SzLogOutput::Stderr());
 ```
 
@@ -229,11 +229,12 @@ stay functions (static members: `SzLogging::SetDefaultLogLevel(...)`).
 
 - **All state is native.** Each registration is its own native registration;
   the SDK keeps no registry, dispatcher or formatter.
-- **Senzing 4.5.0 usage rule** (documented, not enforced): change
-  registrations, the default callback, the default output or the default format
-  only while no engine threads run — before the environment is built
-  (`Build()` runs the native init) or after `Destroy()`. `SetDefaultLogLevel` /
-  `GetEffectiveLogLevel` are safe at any time.
+- **Senzing 4.5.0 usage rule** (documented, not enforced): register callbacks,
+  set the default callback, the default output or the default format only while
+  no engine threads run — before the environment is built (`Build()` runs the
+  native init) or after `Destroy()`. `SetDefaultLogLevel` /
+  `GetEffectiveLogLevel` and destroying a registration outside a callback are
+  safe at any time.
 - **Callbacks** run synchronously on the logging thread: keep them fast, never
   call back into the engine, and note that exceptions they throw are caught and
   discarded at the native boundary. Sink changes from inside a callback throw
@@ -243,12 +244,14 @@ stay functions (static members: `SzLogging::SetDefaultLogLevel(...)`).
   it cannot be opened. 4.5.0 flushes it only when the output is replaced or at
   exit (not at `Destroy()`); `SetDefaultOutput` resets the default format to
   Legacy, so set the format afterwards.
-- **Registration lifetime**: destroy a registration only before the first
-  engine initialization or after `Destroy()` — declare it before the
-  environment (scope exit then destroys the environment first) or call
-  `Destroy()` explicitly. Registrations survive `Reinitialize()`.
-- **Leaks by design on 4.5.0**: a replaced default callback, and a registration
-  destroyed from inside a callback, are leaked (no native release hook yet). A
+- **Registration lifetime**: destroying a registration outside a callback
+  unregisters it and, once native confirms no invocation is in flight, frees
+  the callback — safe at any time, also while an environment is running, so
+  there is no ordering requirement between registrations and the environment.
+  Registrations survive `Destroy()` and `Reinitialize()`.
+- **Leaks by design**: a replaced default callback, and a registration
+  destroyed from inside a callback, are leaked (this binding passes no native
+  release hook yet). A
   registration leaked inside a callback also stays in native's sink list for
   the rest of the process, keeping the effective level lowered to its level.
 - **Errors**: a negative native level/status maps like the Rust SDK: `-1`/`-2`

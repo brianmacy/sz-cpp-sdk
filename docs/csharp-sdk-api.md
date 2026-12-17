@@ -118,10 +118,11 @@ callable and `SzLogCallbackOptions` converts from `SzLogLevel`; `SzError::Config
 `status_error` / `level_from_native`); Rust panics → C++ exceptions (caught at the
 native boundary and discarded). Rust's optional `log`-crate forwarding has no C++ counterpart.
 
-Rules (identical to Rust): all state is native; on 4.5.0 change registrations / default
-callback / output / format only while no engine threads run (before first init or after
-`Destroy()`), while level set/get is safe any time; a replaced default callback and a
-registration destroyed inside a callback are leaked (4.5.0 has no release hook); the
+Rules: all state is native; on 4.5.0 register callbacks / set the default callback / output /
+format only while no engine threads run (before first init or after `Destroy()`), while level
+set/get and destroying a registration outside a callback are safe any time (no ordering
+requirement between registrations and the environment); a replaced default callback and a
+registration destroyed inside a callback are leaked (this binding passes no release hook); the
 Senzing >= 4.5.1 / 4.6.0 features above throw `SzConfigurationException` naming the native
 function.
 
