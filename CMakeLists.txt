@@ -113,7 +113,7 @@ add_library(sz_cpp_sdk
     src/core/SzCoreDiagnostic.cpp
     src/core/SzCoreEngine.cpp
     src/core/SzCoreEnvironment.cpp
-    src/core/SzCoreLogging.cpp)
+    src/core/SzLogging.cpp)
 
 add_dependencies(sz_cpp_sdk sz_codegen)
 
@@ -267,14 +267,14 @@ if(SZ_CPP_SDK_BUILD_TESTS)
         test/SzCoreEngineHowTest.cpp
         test/SzCoreEngineGraphTest.cpp
         test/SzLoggingTest.cpp
-        test/SzCoreLoggingTest.cpp)
+        test/SzLoggingNativeTest.cpp)
     if(SZ_CPP_SDK_ENABLE_ASAN AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_sources(sz_cpp_sdk_tests PRIVATE test/sz_asan_default_options.cpp)
     endif()
     target_compile_options(sz_cpp_sdk_tests PRIVATE -Wall -Wextra -Wpedantic)
     # test/ is on the include path so suites can pull in the shared header-only
     # repository fixture (test/sz_test_repo.hpp).
-    # src/core is also visible so SzCoreLoggingTest can drive the internal
+    # src/core is also visible so SzLoggingNativeTest can drive the internal
     # logging trampoline (src/core/sz_logging_detail.hpp) directly.
     target_include_directories(sz_cpp_sdk_tests PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/test"

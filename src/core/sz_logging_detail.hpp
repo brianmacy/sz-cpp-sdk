@@ -1,4 +1,4 @@
-// sz_logging_detail.hpp -- internal (non-installed) pieces of SzCoreLogging:
+// sz_logging_detail.hpp -- internal (non-installed) pieces of SzLogging:
 // the per-registration slot native holds as `user_data`, the native-callback
 // trampoline, and the per-thread "inside a callback" depth.
 //
