@@ -6,7 +6,8 @@
 //
 // Shows the Senzing 4.5.0 lifecycle the usage rule requires:
 //   1. register a callback BEFORE the environment is built (so before the
-//      first engine initialization), so initialization messages are captured
+//      first initialization of any subsystem), so initialization messages are
+//      captured
 //      and no engine thread is logging while the sink list changes;
 //   2. silence the default output (the callback is the only sink);
 //   3. run the engine -- SetDefaultLogLevel is safe at any time;

@@ -42,6 +42,51 @@ used `4.3.0` for the mirrored C# SDK API version instead.
   registrations outlive `Destroy()` and the environment object), and
   `SzLoggingTest.cpp` checks at compile time that `SzLogging` is final and not
   constructible, copyable, movable or destructible.
+- **Logging: the SDK never frees memory native can call into.** Native now
+  holds a small permanent SDK shell per callback instead of the callback itself. Destroying a registration, or
+  replacing the default callback (by `SetDefaultCallback` or
+  `SetDefaultOutput`), deactivates it at once and destroys the `std::function`
+  and its captures exactly once, as soon as no invocation runs it. The shell
+  (a few dozen bytes) is intentionally leaked: at process exit Senzing 4.5.0
+  ignores `SzLogging_unregisterCallback` and never waits for callbacks running
+  on other threads.
+  The replaced default callback and a registration destroyed inside a callback
+  are no longer leaked: their captures are destroyed once idle.
+
+### Fixed
+
+- **Logging: use-after-free on Senzing 4.5.0.** A registration destroyed at
+  process exit (at the end of `main()` or in a static destructor) while a
+  worker still logged freed the callback that native kept calling: 4.5.0
+  ignores unregister once static destruction has started. The same happened on
+  any break of the 4.5.0 usage rule. Native may still call the registration
+  afterwards; the call is now dropped.
+- **Logging: unsynchronized native sink calls.** 4.5.0 locks its sink registry
+  only in register/unregister, while `setLogLevel`, `setDefaultCallback` and
+  `setDefaultFormatter` update the same sink list unlocked, so two application
+  threads calling, e.g., `RegisterCallback` and `SetDefaultCallback` raced. The
+  SDK now serializes every call that touches native's sink list (register,
+  unregister, `SetDefaultCallback/Output/Format/LogLevel`,
+  `GetEffectiveLogLevel`) under one process-wide recursive mutex, re-entered
+  rather than deadlocked when native logs into a callback on the thread that
+  holds it and that callback calls `SetDefaultLogLevel`.
+- **Logging docs: the 4.5.0 usage rule.** "Before the first initialization"
+  means the first initialization of ANY subsystem the environment exposes
+  (`GetEngine()`, `GetDiagnostic()`, `GetConfigManager()`, `GetProduct()`), not
+  only the engine and diagnostic. Breaking the rule is undefined behavior inside
+  native (it rebuilds its sink list unlocked while logging threads iterate it);
+  the SDK keeps its own memory valid but cannot make native safe.
+  `SetDefaultLogLevel` / `GetEffectiveLogLevel` are safe while logging threads
+  run. A registration destroyed inside a callback still stays registered,
+  inactive, for the rest of the process: native formats each record for it and
+  it keeps the effective level lowered.
+- Tests: `TestDestroyInsideOwnCallbackDeactivatesAndLeaks` is renamed
+  `TestDestroyInsideOwnCallbackDeactivatesAndFrees`; the default-callback tests
+  now expect the replaced callback to be destroyed. New:
+  `TestShellReleaseWhileRunningDefersDestroy`,
+  `TestShellConcurrentInvokeAndRelease` (N threads drive the trampoline while
+  another releases; run under ASan) and
+  `TestLevelCallsInsideCallbackUnderSdkLock`.
 
 ## [4.5.0-2] - 2026-11-22
 

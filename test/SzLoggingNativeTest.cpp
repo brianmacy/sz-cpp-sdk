@@ -524,11 +524,11 @@ TEST(SzLoggingStatusTest, TestStatusMapping) {
 
 TEST_F(SzLoggingNativeTest, TestTrampolineDeliversAndFilters) {
     using senzing::sdk::core::detail::InsideLogCallback;
-    using senzing::sdk::core::detail::LogCallbackSlot;
+    using senzing::sdk::core::detail::LogCallbackShell;
     using senzing::sdk::core::detail::OnLogCallback;
     auto calls = std::make_shared<std::atomic<int>>(0);
     auto insideDuringCall = std::make_shared<std::atomic<bool>>(false);
-    LogCallbackSlot slot{[calls, insideDuringCall](const SzLogRecord& r) {
+    LogCallbackShell slot{[calls, insideDuringCall](const SzLogRecord& r) {
         EXPECT_EQ(r.Level(), SzLogLevel::Info);
         EXPECT_EQ(r.Module(), "m");
         EXPECT_EQ(r.Message(), "x");
@@ -548,9 +548,154 @@ TEST_F(SzLoggingNativeTest, TestTrampolineDeliversAndFilters) {
     OnLogCallback(2, "m:h", "x", nullptr);
     EXPECT_EQ(calls->load(), 1) << "invalid deliveries are dropped";
 
-    slot.active.store(false);
+    slot.Release();
+    EXPECT_FALSE(slot.IsActive());
+    EXPECT_FALSE(slot.HasCallback()) << "idle: destroyed by Release()";
+    EXPECT_EQ(calls.use_count(), 1) << "captures destroyed";
     OnLogCallback(2, "m:h", "x", &slot);
-    EXPECT_EQ(calls->load(), 1) << "an inactive slot is not called";
+    EXPECT_EQ(calls->load(), 1) << "a released shell is not called";
+}
+
+// ---- the shell state machine (no native: the 4.5.0 rule is never broken) ----
+
+/// A released shell whose callback is running is destroyed by that invocation
+/// when it returns, not by Release().
+TEST_F(SzLoggingNativeTest, TestShellReleaseWhileRunningDefersDestroy) {
+    using senzing::sdk::core::detail::LogCallbackShell;
+    using senzing::sdk::core::detail::OnLogCallback;
+    auto freed = std::make_shared<std::atomic<bool>>(false);
+    std::atomic<bool> entered{false};
+    std::atomic<bool> proceed{false};
+    std::atomic<bool> freedWhileRunning{false};
+    LogCallbackShell shell{[flag = std::make_shared<DropFlag>(freed), freed,
+                            &entered, &proceed,
+                            &freedWhileRunning](const SzLogRecord&) {
+        entered.store(true);
+        while (!proceed.load()) {
+            std::this_thread::yield();
+        }
+        freedWhileRunning.store(freed->load());
+    }};
+    std::thread invoker([&shell] { OnLogCallback(3, "m:h", "x", &shell); });
+    while (!entered.load()) {
+        std::this_thread::yield();
+    }
+    shell.Release();
+    EXPECT_FALSE(shell.IsActive());
+    EXPECT_TRUE(shell.HasCallback()) << "running: Release() must not destroy";
+    EXPECT_FALSE(freed->load());
+    proceed.store(true);
+    invoker.join();
+    EXPECT_FALSE(freedWhileRunning.load());
+    EXPECT_FALSE(shell.HasCallback()) << "the last invocation destroyed it";
+    EXPECT_TRUE(freed->load()) << "captures destroyed";
+    OnLogCallback(3, "m:h", "x", &shell);  // native may still call: no-op
+}
+
+/// N threads drive the trampoline with a fake record while another thread
+/// releases the shell: the callback is destroyed exactly once, never while an
+/// invocation runs it, and never run by an invocation that started after
+/// Release() returned. Run under ASan, which also catches any use after free.
+TEST_F(SzLoggingNativeTest, TestShellConcurrentInvokeAndRelease) {
+    using senzing::sdk::core::detail::LogCallbackShell;
+    using senzing::sdk::core::detail::OnLogCallback;
+    struct Tracker {
+        std::atomic<int> running{0};
+        std::atomic<int> destroyed{0};
+        std::atomic<int> destroyedWhileRunning{0};
+        std::atomic<int> ranAfterRelease{0};
+        std::atomic<int> calls{0};
+    };
+    /// Destroyed with the callback: counts and checks nothing runs it.
+    struct Sentinel {
+        explicit Sentinel(std::shared_ptr<Tracker> t) : tracker(std::move(t)) {}
+        ~Sentinel() {
+            if (tracker->running.load() != 0) {
+                ++tracker->destroyedWhileRunning;
+            }
+            ++tracker->destroyed;
+        }
+        Sentinel(const Sentinel&) = delete;
+        Sentinel& operator=(const Sentinel&) = delete;
+        std::shared_ptr<Tracker> tracker;
+    };
+    // Set on an invoking thread right before a call it starts after Release()
+    // returned: such a call must not run the callback.
+    static thread_local bool t_startedAfterRelease = false;
+    constexpr int kThreads = 8;
+    constexpr int kRounds = 200;
+    for (int round = 0; round < kRounds; ++round) {
+        auto tracker = std::make_shared<Tracker>();
+        auto shell = std::make_unique<LogCallbackShell>(
+            [sentinel = std::make_shared<Sentinel>(tracker),
+             tracker](const SzLogRecord& record) {
+                ++tracker->running;
+                if (t_startedAfterRelease) {
+                    ++tracker->ranAfterRelease;
+                }
+                EXPECT_EQ(record.Message(), "fake");
+                ++tracker->calls;
+                std::this_thread::yield();
+                --tracker->running;
+            });
+        std::atomic<bool> released{false};
+        std::atomic<int> ready{0};
+        std::vector<std::thread> invokers;
+        invokers.reserve(kThreads);
+        for (int i = 0; i < kThreads; ++i) {
+            invokers.emplace_back([&shell, &released, &ready] {
+                ++ready;
+                for (int n = 0; n < 200; ++n) {
+                    t_startedAfterRelease = released.load();
+                    OnLogCallback(4, "mod:thread", "fake", shell.get());
+                }
+                t_startedAfterRelease = false;
+            });
+        }
+        while (ready.load() < kThreads) {
+            std::this_thread::yield();
+        }
+        std::thread releaser([&shell, &released, round] {
+            for (int spin = 0; spin < round % 50; ++spin) {
+                std::this_thread::yield();
+            }
+            shell->Release();
+            released.store(true);
+        });
+        releaser.join();
+        for (auto& invoker : invokers) {
+            invoker.join();
+        }
+        EXPECT_EQ(tracker->destroyed.load(), 1) << "round " << round;
+        EXPECT_EQ(tracker->destroyedWhileRunning.load(), 0)
+            << "round " << round;
+        EXPECT_EQ(tracker->ranAfterRelease.load(), 0) << "round " << round;
+        EXPECT_FALSE(shell->HasCallback());
+        EXPECT_EQ(tracker.use_count(), 1) << "captures destroyed";
+        if (HasFailure()) {
+            break;
+        }
+    }
+}
+
+/// Native logs synchronously into a callback on the thread that holds the SDK
+/// mutex; SetDefaultLogLevel / GetEffectiveLogLevel from that callback re-enter
+/// the mutex instead of deadlocking.
+TEST_F(SzLoggingNativeTest, TestLevelCallsInsideCallbackUnderSdkLock) {
+    auto calls = std::make_shared<std::atomic<int>>(0);
+    auto registration = SzLogging::RegisterCallback(
+        SzLogLevel::Error, [calls](const SzLogRecord&) {
+            SzLogging::SetDefaultLogLevel(SzLogLevel::Error);
+            (void)SzLogging::GetEffectiveLogLevel();
+            ++*calls;
+        });
+    {
+        const std::lock_guard<std::recursive_mutex> lock(
+            senzing::sdk::core::detail::NativeSinkMutex());
+        EmitError("under-sdk-lock");  // native logs on this thread
+    }
+    EXPECT_EQ(calls->load(), 1);
+    registration.reset();
 }
 
 TEST_F(SzLoggingNativeTest,
@@ -652,7 +797,7 @@ TEST_F(SzLoggingNativeTest, TestDefaultCallbackWithFormat) {
     SzLogging::SetDefaultOutput(SzLogOutput::Null());
     EmitError("default-callback-replaced");
     EXPECT_TRUE(collector->Take().empty()) << "replaced: not called";
-    EXPECT_FALSE(freed->load()) << "4.5.0: the replaced callback is leaked";
+    EXPECT_TRUE(freed->load()) << "replaced and idle: destroyed";
 }
 
 TEST_F(SzLoggingNativeTest, TestDefaultCallbackLegacyFormat) {
@@ -687,13 +832,17 @@ TEST_F(SzLoggingNativeTest, TestDefaultCallbackReplacedByDefaultCallback) {
     EXPECT_EQ(second->Messages("default-callback-twice").size(), 1U)
         << "the new default callback is called";
     EXPECT_TRUE(first->Take().empty()) << "the replaced one is not";
-    EXPECT_FALSE(firstFreed->load()) << "4.5.0: replaced callback is leaked";
+    EXPECT_TRUE(firstFreed->load()) << "replaced and idle: destroyed";
     EXPECT_FALSE(secondFreed->load());
+    SzLogging::SetDefaultOutput(SzLogOutput::Null());
+    EXPECT_TRUE(secondFreed->load()) << "replaced by an output: destroyed";
+    EmitError("default-callback-gone");
+    EXPECT_TRUE(second->Take().empty());
 }
 
 // ---- inside-callback rules ----
 
-TEST_F(SzLoggingNativeTest, TestDestroyInsideOwnCallbackDeactivatesAndLeaks) {
+TEST_F(SzLoggingNativeTest, TestDestroyInsideOwnCallbackDeactivatesAndFrees) {
     auto freed = std::make_shared<std::atomic<bool>>(false);
     auto calls = std::make_shared<std::atomic<int>>(0);
     auto self = std::make_shared<std::unique_ptr<SzLogRegistration>>();
@@ -709,7 +858,7 @@ TEST_F(SzLoggingNativeTest, TestDestroyInsideOwnCallbackDeactivatesAndLeaks) {
     EmitError("self-drop-1");
     EmitError("self-drop-2");
     EXPECT_EQ(calls->load(), 1) << "not called after its destruction";
-    EXPECT_FALSE(freed->load()) << "leaked: it may still be running on 4.5.0";
+    EXPECT_TRUE(freed->load()) << "destroyed once its invocation returned";
 }
 
 TEST_F(SzLoggingNativeTest, TestDestroyOtherRegistrationInsideCallback) {

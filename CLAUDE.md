@@ -240,5 +240,14 @@ LD_LIBRARY_PATH=/opt/senzing/er/lib ctest --test-dir build -R <TestName>        
 - Namespaces: `senzing::sdk` (abstractions) and `senzing::sdk::core` (implementation), mirroring
   `Senzing.Sdk` / `Senzing.Sdk.Core`.
 - Target **Senzing V4 only**. Do not port V3 (`G2*`) names.
+- **SzLogging memory rule (4.5.0)**: never free memory native can call into. Native gets a
+  permanent `LogCallbackShell` (`src/core/sz_logging_detail.hpp`), parked and never freed; its
+  `std::function` is destroyed exactly once when released and idle (one atomic word: released bit +
+  in-flight count). Every SDK call that touches native's sink list (register, unregister,
+  `SetDefaultCallback/Output/Format/LogLevel`, `GetEffectiveLogLevel`) holds `NativeSinkMutex()`
+  (recursive: native may log into a callback on the holding thread). The 4.5.0 usage rule (sink
+  changes only before the first init of ANY subsystem or after `Destroy()`) still applies: breaking
+  it is UB inside native, which the SDK cannot fix. Tests never break it against native; the shell
+  state machine is unit-tested directly.
 - JSON in/out is opaque UTF-8 `std::string` at the API surface, exactly as C# passes `string` — the
   SDK does not impose a JSON object model on callers.

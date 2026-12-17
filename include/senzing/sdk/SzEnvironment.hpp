@@ -9,8 +9,9 @@
 // Logging is not part of the environment: it is process-global native state,
 // configured through the static SzLogging interface (SzLogging.hpp), which
 // needs no environment. The environment uses whatever logging is configured.
-// On Senzing 4.5.0, change sinks only before the first engine initialization
-// or after Destroy() (the usage rule in SzLogging.hpp).
+// On Senzing 4.5.0, change sinks only before the first initialization of any
+// subsystem (GetEngine, GetDiagnostic, GetConfigManager, GetProduct) or after
+// Destroy() (the usage rule in SzLogging.hpp).
 #ifndef SENZING_SDK_SZENVIRONMENT_HPP
 #define SENZING_SDK_SZENVIRONMENT_HPP
 

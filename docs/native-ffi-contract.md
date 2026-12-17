@@ -174,8 +174,13 @@ compiles against either header); `detail::CheckLogStatus` is the mapping for whe
 | `void* SzLogging_registerCallback(...)` / `SzLogging_registerThreadLocalCallback(...)` | **not used** (the former is Legacy-only; the latter never delivers on 4.5.0, GDEV-4960) |
 
 `SzLogCallback` is `void(int level, const char* module, const char* message, void* user_data)`.
-Ownership: `user_data` is an SDK-owned slot (the `std::function` + an active flag), freed only after
-`SzLogging_unregisterCallback` returned outside any callback, otherwise deliberately leaked;
+Ownership: `user_data` is an SDK-owned permanent shell (one atomic word: a released bit plus an
+in-flight count, and the `std::function` behind an exactly-once take). It is never freed: 4.5.0
+ignores `SzLogging_unregisterCallback` once static destruction has started and never waits for
+callbacks running on other threads. The `std::function` is destroyed exactly once, when the shell is
+released and no invocation runs it. 4.5.0 locks its sink registry only in register/unregister
+(`setLogLevel`, `setDefaultCallback`, `setDefaultFormatter` touch the sink list unlocked), so the
+SDK serializes all of these calls, and `getLogLevel`, under one process-wide recursive mutex;
 `module`/`message` are native-owned, NUL-terminated UTF-8, valid only for the call (`SzLogRecord`
 borrows them). The trampoline is `noexcept` and swallows every exception. The file path is passed
 as a NUL-terminated UTF-8 string (`std::filesystem::path::u8string()`, on every platform, as the
