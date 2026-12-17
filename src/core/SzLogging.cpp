@@ -6,20 +6,29 @@
 // every SzEnvironment, so SzLogging is a static interface: there is no
 // instance, singleton or environment hook. Every function is at most one
 // native call per native concept. There is no SDK registry,
-// dispatch, cache or formatting: each registration passes its own CallbackSlot
-// to native as `user_data`, with detail::OnLogCallback as the entry point.
+// dispatch, cache or formatting: each registration passes its own permanent
+// LogCallbackShell to native as `user_data`, with detail::OnLogCallback as the
+// entry point.
 //
-// The only SDK-side state is (1) a per-thread callback depth
-// (InsideLogCallback), the minimum needed for soundness on 4.5.0: native
-// neither drains nor tolerates sink changes made from inside a callback, so the
-// SDK must know when a destruction or a sink change happens there; and (2) a
-// never-read list of intentionally leaked slots (ParkLeakedSlot) that keeps
-// them reachable so LeakSanitizer does not report the documented 4.5.0 leaks.
+// The only SDK-side state is the minimum needed for soundness on 4.5.0:
+// (1) a per-thread callback depth (InsideLogCallback): native neither drains
+// nor tolerates sink changes made from inside a callback, so the SDK must know
+// when a destruction or a sink change happens there; (2) one process-wide
+// mutex (detail::NativeSinkMutex) serializing the SDK's sink-touching native
+// calls, because 4.5.0 locks only register/unregister while setDefaultCallback
+// and SzLogging_setDefaultOutput replace sinks[0] and setDefaultFormatter its
+// formatter unlocked (setLogLevel only reads the list); (3) the shell of the
+// current default callback, so a replaced one can be released; and (4) a
+// never-read list of the permanent shells (ParkLeakedShell) that keeps them
+// reachable so LeakSanitizer does not report them.
 //
 // FFI ownership: native copies nothing it is given except the callback pointer
-// and `user_data`; the CallbackSlot is owned by the SDK and freed only after
-// SzLogging_unregisterCallback returned outside any callback (or deliberately
-// leaked). `module`/`message` strings passed to OnLogCallback are native-owned,
+// and `user_data`. A shell given to native is NEVER freed: 4.5.0 ignores
+// SzLogging_unregisterCallback once static destruction has started and never
+// waits for callbacks running on other threads, so native may call it at any
+// later time. The std::function inside it is destroyed exactly once, when the
+// shell is released and idle (see LogCallbackShell in sz_logging_detail.hpp).
+// `module`/`message` strings passed to OnLogCallback are native-owned,
 // UTF-8, NUL-terminated and valid only for the call. File paths are passed as
 // NUL-terminated UTF-8 (std::filesystem::path::u8string(), on every platform,
 // as the Rust SDK does); native copies them.
@@ -60,9 +69,13 @@ SzConfigurationException RequiresNewerSenzing(const std::string& what) {
                                     "version)");
 }
 
-using CallbackSlot = detail::LogCallbackSlot;
 using detail::InsideLogCallback;
+using detail::LogCallbackShell;
+using detail::NativeSinkMutex;
 using detail::OnLogCallback;
+
+/// Holds the SDK mutex around one native sink call (see NativeSinkMutex).
+using SinkLock = std::lock_guard<std::recursive_mutex>;
 
 /// How many OnLogCallback invocations are running on this thread. A trivially
 /// destructible thread_local, so it is usable during thread teardown.
@@ -86,42 +99,61 @@ void RefuseInsideCallback(const std::string& operation) {
     }
 }
 
-/// Keeps an intentionally leaked slot reachable for the rest of the process.
-/// Never read and never freed: the list itself is a heap object held by a
-/// static pointer so it outlives static destruction. Best effort: if the
-/// append cannot allocate, the slot is simply leaked unreachable.
-void ParkLeakedSlot(CallbackSlot* slot) noexcept {
+/// Keeps a permanent shell reachable for the rest of the process. Never read
+/// and never freed: the list itself is a heap object held by a static pointer
+/// so it outlives static destruction. Best effort: if the append cannot
+/// allocate, the shell is simply leaked unreachable.
+void ParkLeakedShell(LogCallbackShell* shell) noexcept {
     static std::mutex* const s_mutex = new std::mutex();
-    static std::vector<CallbackSlot*>* const s_leaked =
-        new std::vector<CallbackSlot*>();
+    static std::vector<LogCallbackShell*>* const s_leaked =
+        new std::vector<LogCallbackShell*>();
     try {
         std::lock_guard<std::mutex> guard(*s_mutex);
-        s_leaked->push_back(slot);
+        s_leaked->push_back(shell);
     } catch (...) {  // NOLINT(bugprone-empty-catch): best effort, see above
     }
 }
 
-/// Unregisters `handle` and frees `slot`, or, inside a callback, deactivates
-/// and leaks it. Called exactly once per accepted registration.
-void ReleaseSlot(void* handle, CallbackSlot* slot) noexcept {
-    slot->active.store(false, std::memory_order_release);
-    if (InsideLogCallback()) {
-        // 4.5.0: unregistering here rebuilds the sink list native is iterating
-        // on this thread, and the callback may still be running here or on
-        // other threads. Leave the (now inactive) native registration in place
-        // and leak the slot.
-        // SZ-FUTURE(SzLogging_registerCallbackEx release): unregister, and
-        // native releases the slot after its last invocation.
-        ParkLeakedSlot(slot);
-        return;
-    }
-    SzLogging_unregisterCallback(handle);
-    // Nothing can call the callback any more: on 4.5.0 the documented usage
-    // rule guarantees no invocation is in flight.
-    delete slot;
+/// A new permanent shell owning `callback`, parked BEFORE native sees it.
+LogCallbackShell* NewParkedShell(SzLogCallback callback) {
+    auto* shell = new LogCallbackShell(std::move(callback));
+    ParkLeakedShell(shell);
+    return shell;
 }
 
-/// The SDK's registration handle: one native handle plus the slot passed to
+/// The shell of the current default callback (null when the default output is
+/// not an SDK callback). Guarded by NativeSinkMutex.
+LogCallbackShell* g_defaultShell = nullptr;
+
+/// Releases the shell of a replaced default callback, if any: deactivated at
+/// once, its callback destroyed when idle. Called WITHOUT the SDK mutex, so the
+/// callback's captures are not destroyed under it.
+void ReleaseReplacedDefault(LogCallbackShell* replaced) noexcept {
+    if (replaced != nullptr) {
+        replaced->Release();
+    }
+}
+
+/// Releases one accepted registration. Called exactly once per registration.
+/// 1. Deactivate: native may keep calling the shell, but the callback is not
+///    run again.
+/// 2. Outside any callback, unregister under the SDK mutex. Inside a callback
+///    leave the native registration in place: 4.5.0 would rebuild the sink
+///    list native is iterating on this thread. Native also ignores the call
+///    once static destruction has started.
+///    SZ-FUTURE(SzLogging_registerCallbackEx release): unregister here too.
+/// 3. Destroy the callback if nothing runs it; otherwise the last running
+///    invocation destroys it. The shell itself stays (parked) for good.
+void ReleaseShell(void* handle, LogCallbackShell* shell) noexcept {
+    shell->Deactivate();
+    if (!InsideLogCallback()) {
+        const SinkLock lock(NativeSinkMutex());
+        SzLogging_unregisterCallback(handle);
+    }
+    shell->DestroyCallbackIfIdle();
+}
+
+/// The SDK's registration handle: one native handle plus the shell passed to
 /// native as `user_data`. Created EMPTY before the native registration (so the
 /// only allocation that can fail happens while nothing is registered), then
 /// handed the accepted registration with the noexcept Adopt().
@@ -148,32 +180,29 @@ public:
 
     void Unregister() override { Release(); }
 
-    /// Takes ownership of an accepted native registration and its slot. Called
-    /// once, on an empty registration; cannot fail.
-    void Adopt(void* nativeHandle, CallbackSlot* callbackSlot) noexcept {
+    /// Takes over an accepted native registration and its (parked) shell.
+    /// Called once, on an empty registration; cannot fail.
+    void Adopt(void* nativeHandle, LogCallbackShell* callbackShell) noexcept {
         handle_ = nativeHandle;
-        slot_ = callbackSlot;
+        shell_ = callbackShell;
     }
 
     void Leak() override {
-        if (slot_ != nullptr) {
-            ParkLeakedSlot(slot_);
-            slot_ = nullptr;
-            handle_ = nullptr;
-        }
+        // The shell is already parked; it simply stays active for good.
+        shell_ = nullptr;
+        handle_ = nullptr;
     }
 
 private:
     void Release() noexcept {
-        if (slot_ != nullptr) {
-            ReleaseSlot(handle_, slot_);
-            slot_ = nullptr;
-            handle_ = nullptr;
+        if (shell_ != nullptr) {
+            LogCallbackShell* const shell = std::exchange(shell_, nullptr);
+            ReleaseShell(std::exchange(handle_, nullptr), shell);
         }
     }
 
     void* handle_{nullptr};
-    CallbackSlot* slot_{nullptr};
+    LogCallbackShell* shell_{nullptr};
 };
 
 bool IsValidLevel(SzLogLevel level) noexcept {
@@ -220,10 +249,14 @@ std::string Utf8Path(const fs::path& path) {
 }
 
 /// Argument validation for a file output on Senzing 4.5.0, whose
-/// SzLogging_setDefaultOutput returns no status: opens `path` for append
-/// (creating it) the way native will, so a file native cannot open is reported
-/// as SzBadInputException instead of an ERROR on the previous output. Missing
-/// parent directories are created first, as native (spdlog) does.
+/// SzLogging_setDefaultOutput returns no status: opens `path` in native's own
+/// mode -- write, create, truncate ("wb", as 4.5.0's
+/// basic_file_sink_mt(path, true) does first) -- so a file native cannot open
+/// is reported as SzBadInputException BEFORE the default output (and a default
+/// callback) is touched, instead of an ERROR on the previous output. An
+/// append-only file (macOS UF_APPEND, Linux chattr +a) therefore fails here as
+/// it fails in native. Truncating is harmless: native truncates anyway.
+/// Missing parent directories are created first, as native (spdlog) does.
 // SZ-FUTURE(int SzLogging_setDefaultOutput): remove once the status return
 // lands (-2: the output could not be opened).
 void CheckLogFileWritable(const fs::path& path) {
@@ -241,9 +274,9 @@ void CheckLogFileWritable(const fs::path& path) {
     // Opens the file `path` names, in the platform's native path encoding (as
     // the Rust SDK's OpenOptions does); native gets the same path as UTF-8.
 #ifdef _WIN32
-    std::FILE* file = ::_wfopen(path.c_str(), L"a");
+    std::FILE* file = ::_wfopen(path.c_str(), L"wb");
 #else
-    std::FILE* file = std::fopen(path.c_str(), "a");
+    std::FILE* file = std::fopen(path.c_str(), "wb");
 #endif
     if (file == nullptr) {
         throw cannotOpen(std::error_code(errno, std::generic_category()));
@@ -272,11 +305,38 @@ std::string NativeFilePath(const SzLogOutput& output) {
     return text;
 }
 
+/// The native SZ_LOG_OUTPUT_* type for `output`; for a file, also its
+/// validated native path (validated, and opened once, outside the SDK mutex).
+int NativeOutputType(const SzLogOutput& output, std::string& path) {
+    switch (output.OutputType()) {
+        case SzLogOutputType::Stderr:
+            return SZ_LOG_OUTPUT_STDERR;
+        case SzLogOutputType::Stdout:
+            return SZ_LOG_OUTPUT_STDOUT;
+        case SzLogOutputType::Null:
+            return SZ_LOG_OUTPUT_NULL;
+        case SzLogOutputType::File:
+            path = NativeFilePath(output);
+            return SZ_LOG_OUTPUT_FILE;
+        case SzLogOutputType::Callback:
+            break;
+    }
+    throw SzBadInputException(
+        "SzLogOutput::Callback() is reported by GetDefaultOutput only; use "
+        "SetDefaultCallback to install a callback");
+}
+
 }  // namespace
 
 // ---- detail (declared in sz_logging_detail.hpp) ----
 
 bool detail::InsideLogCallback() noexcept { return t_callbackDepth > 0; }
+
+std::recursive_mutex& detail::NativeSinkMutex() noexcept {
+    // Never destroyed: a registration may be released in a static destructor.
+    static std::recursive_mutex* const s_mutex = new std::recursive_mutex();
+    return *s_mutex;
+}
 
 void detail::ThrowLogStatusError(int status, const char* operation) {
     const std::string op{operation};
@@ -316,7 +376,8 @@ SzLogLevel detail::LogLevelFromNative(int value, const char* operation) {
 }
 
 /// Native entry point for every SDK registration. `userData` is that
-/// registration's own slot; nothing here is shared between registrations.
+/// registration's own permanent shell; nothing here is shared between
+/// registrations.
 // The signature is fixed by ::SzLogCallback (cppcheck constParameterCallback).
 void detail::OnLogCallback(
     int level, const char* moduleName, const char* message,
@@ -330,21 +391,16 @@ void detail::OnLogCallback(
         level >= static_cast<int>(SzLogLevel::Off)) {
         return;
     }
-    // The slot is freed only after SzLogging_unregisterCallback returned
-    // outside any callback (see ReleaseSlot) and is otherwise leaked, so it is
-    // live whenever native can still call this registration.
-    const auto* slot = static_cast<const CallbackSlot*>(userData);
-    if (!slot->active.load(std::memory_order_acquire)) {
-        return;
-    }
+    // A shell given to native is never freed, so it is live whenever native
+    // calls it; Invoke skips a released shell.
+    auto* shell = static_cast<LogCallbackShell*>(userData);
     // SZ-FUTURE(SzLogging_registerCallbackEx record timestamp / thread id)
     const SzLogRecord record{static_cast<SzLogLevel>(level), moduleName,
                              message};
+    // The depth covers the callback AND its destruction by Invoke, so a
+    // registration destroyed by its captures follows the inside-callback rules.
     const DepthGuard depth;
-    try {
-        slot->callback(record);
-    } catch (...) {  // NOLINT(bugprone-empty-catch): never propagate to native
-    }
+    shell->Invoke(record);
 }
 
 }  // namespace senzing::sdk::core
@@ -353,15 +409,18 @@ void detail::OnLogCallback(
 
 namespace senzing::sdk {
 
-using core::CallbackSlot;
+using core::LogCallbackShell;
 using core::NativeFilePath;
-using core::ParkLeakedSlot;
+using core::NewParkedShell;
 using core::RefuseInsideCallback;
+using core::ReleaseReplacedDefault;
 using core::RequiresNewerSenzing;
+using core::SinkLock;
 using core::SzCoreLogRegistration;
 using core::ValidateFormat;
 using core::ValidateLevel;
 using core::ValidateRegistration;
+using core::detail::NativeSinkMutex;
 using core::detail::OnLogCallback;
 
 std::unique_ptr<SzLogRegistration> SzLogging::RegisterCallback(
@@ -370,24 +429,27 @@ std::unique_ptr<SzLogRegistration> SzLogging::RegisterCallback(
     ValidateRegistration(options, callback);
     // Allocate everything BEFORE the native call: once native accepts the
     // registration, nothing may throw until a handle owns it (a bad_alloc there
-    // would leak the slot while native keeps calling it, with no handle to
-    // unregister).
-    auto slot = std::make_unique<CallbackSlot>(std::move(callback));
+    // would leave native calling a callback no handle can release).
     auto registration = std::make_unique<SzCoreLogRegistration>();
-    void* handle = SzLogging_registerCallbackWithFormat(
-        &OnLogCallback, slot.get(), static_cast<int>(options.MinLevel()),
-        static_cast<int>(options.Format()));
+    LogCallbackShell* const shell = NewParkedShell(std::move(callback));
+    void* handle = nullptr;
+    {
+        const SinkLock lock(NativeSinkMutex());
+        handle = SzLogging_registerCallbackWithFormat(
+            &OnLogCallback, shell, static_cast<int>(options.MinLevel()),
+            static_cast<int>(options.Format()));
+    }
     if (handle == nullptr) {
-        // Native refused, so it holds no reference to the slot (freed by the
-        // unique_ptr; the empty registration's destructor does nothing).
-        // Level/format are validated and the callback is non-null, so native
-        // refuses only when it is shutting down (process exit) or out of
-        // memory.
+        // Native refused, so it never calls the shell: destroy the callback
+        // now (the parked shell stays). Level/format are validated and the
+        // callback is non-null, so native refuses only when it is shutting
+        // down (process exit) or out of memory.
+        shell->Release();
         throw SzUnrecoverableException(
             "SzLogging_registerCallbackWithFormat: registration refused "
             "(process exit in progress)");
     }
-    registration->Adopt(handle, slot.release());  // noexcept
+    registration->Adopt(handle, shell);  // noexcept
     return registration;
 }
 
@@ -407,48 +469,44 @@ void SzLogging::SetDefaultCallback(const SzLogCallbackOptions& options,
                                    SzLogCallback callback) {
     RefuseInsideCallback("SetDefaultCallback");
     ValidateRegistration(options, callback);
-    // Leaked: 4.5.0 has no release hook, and freeing a replaced default
-    // callback would require the SDK to track which callback is the current
-    // default. SZ-FUTURE(SzLogging_setDefaultCallbackEx release)
-    auto* slot = new CallbackSlot(std::move(callback));
-    ParkLeakedSlot(slot);
-    // The return value is always null (no handle: this IS the default).
-    SzLogging_setDefaultCallback(&OnLogCallback, slot,
-                                 static_cast<int>(options.MinLevel()));
-    if (options.Format() != SzLogFormat::Legacy) {
-        // setDefaultCallback installs LEGACY; apply the requested format.
-        // SZ-FUTURE(SzLogging_setDefaultCallbackEx): one call sets both.
-        SzLogging_setDefaultFormatter(static_cast<int>(options.Format()));
+    // The shell is permanent like every shell given to native; the callback
+    // it replaces is deactivated and destroyed once idle.
+    // SZ-FUTURE(SzLogging_setDefaultCallbackEx release)
+    LogCallbackShell* const shell = NewParkedShell(std::move(callback));
+    LogCallbackShell* replaced = nullptr;
+    {
+        const SinkLock lock(NativeSinkMutex());
+        // The return value is always null (no handle: this IS the default).
+        SzLogging_setDefaultCallback(&OnLogCallback, shell,
+                                     static_cast<int>(options.MinLevel()));
+        if (options.Format() != SzLogFormat::Legacy) {
+            // setDefaultCallback installs LEGACY; apply the requested format.
+            // SZ-FUTURE(SzLogging_setDefaultCallbackEx): one call sets both.
+            SzLogging_setDefaultFormatter(static_cast<int>(options.Format()));
+        }
+        replaced = std::exchange(core::g_defaultShell, shell);
     }
+    ReleaseReplacedDefault(replaced);
 }
 
 void SzLogging::SetDefaultOutput(const SzLogOutput& output) {
     RefuseInsideCallback("SetDefaultOutput");
-    switch (output.OutputType()) {
-        case SzLogOutputType::Stderr:
-            SzLogging_setDefaultOutput(SZ_LOG_OUTPUT_STDERR, nullptr);
-            return;
-        case SzLogOutputType::Stdout:
-            SzLogging_setDefaultOutput(SZ_LOG_OUTPUT_STDOUT, nullptr);
-            return;
-        case SzLogOutputType::Null:
-            SzLogging_setDefaultOutput(SZ_LOG_OUTPUT_NULL, nullptr);
-            return;
-        case SzLogOutputType::File: {
-            const std::string path = NativeFilePath(output);
-            // SZ-FUTURE(int SzLogging_setDefaultOutput): check the result
-            // with core::detail::CheckLogStatus (int from 4.5.1 / 4.6.0
-            // headers). 4.5.0 returns void; a file that cannot be opened is
-            // caught by NativeFilePath.
-            SzLogging_setDefaultOutput(SZ_LOG_OUTPUT_FILE, path.c_str());
-            return;
-        }
-        case SzLogOutputType::Callback:
-            break;
+    std::string path;  // empty: no path argument
+    const int nativeType = core::NativeOutputType(output, path);
+    LogCallbackShell* replaced = nullptr;
+    {
+        const SinkLock lock(NativeSinkMutex());
+        // SZ-FUTURE(int SzLogging_setDefaultOutput): check the result with
+        // core::detail::CheckLogStatus (int from 4.5.1 / 4.6.0 headers). 4.5.0
+        // returns void; a file that cannot be opened is caught by
+        // NativeFilePath.
+        SzLogging_setDefaultOutput(nativeType,
+                                   path.empty() ? nullptr : path.c_str());
+        // The output replaced the default sink, so a default callback is no
+        // longer the default: release it.
+        replaced = std::exchange(core::g_defaultShell, nullptr);
     }
-    throw SzBadInputException(
-        "SzLogOutput::Callback() is reported by GetDefaultOutput only; use "
-        "SetDefaultCallback to install a callback");
+    ReleaseReplacedDefault(replaced);
 }
 
 SzLogOutput SzLogging::GetDefaultOutput() {
@@ -462,6 +520,7 @@ void SzLogging::SetDefaultFormat(SzLogFormat format) {
     // SZ-FUTURE(int SzLogging_setDefaultFormatter): check the result with
     // core::detail::CheckLogStatus. The 4.5.1 / 4.6.0 headers return int;
     // 4.5.0 returns void, so it is ignored.
+    const SinkLock lock(NativeSinkMutex());
     SzLogging_setDefaultFormatter(static_cast<int>(format));
 }
 
@@ -472,10 +531,15 @@ SzLogFormat SzLogging::GetDefaultFormat() {
 
 void SzLogging::SetDefaultLogLevel(SzLogLevel level) {
     ValidateLevel(level);
-    // Safe at any time, also inside a callback.
+    // Safe at any time, also inside a callback: 4.5.0 only reads the sink list
+    // here and sets atomic levels; the SDK mutex keeps that read from
+    // interleaving with the SDK's own sink writers (re-entered, not
+    // deadlocked, when native logs into a callback on the thread that holds
+    // it).
     // SZ-FUTURE(int SzLogging_setLogLevel): core::detail::CheckLogStatus on the
     // result. The 4.5.1 / 4.6.0 headers return int; 4.5.0 returns void, so it
     // is ignored.
+    const SinkLock lock(NativeSinkMutex());
     SzLogging_setLogLevel(static_cast<int>(level));
 }
 
@@ -486,8 +550,14 @@ SzLogLevel SzLogging::GetDefaultLogLevel() {
 
 SzLogLevel SzLogging::GetEffectiveLogLevel() {
     // 4.5.0 returns a level; from 4.5.1 / 4.6.0 also -3 during process exit.
-    return core::detail::LogLevelFromNative(SzLogging_getLogLevel(),
-                                            "SzLogging_getLogLevel");
+    // Serialized like SetDefaultLogLevel, so it never observes a level another
+    // SDK call is recomputing.
+    int value = 0;
+    {
+        const SinkLock lock(NativeSinkMutex());
+        value = SzLogging_getLogLevel();
+    }
+    return core::detail::LogLevelFromNative(value, "SzLogging_getLogLevel");
 }
 
 }  // namespace senzing::sdk

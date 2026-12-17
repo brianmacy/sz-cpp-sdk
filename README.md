@@ -226,29 +226,48 @@ expose property-style accessors named like the C# properties they will become
 stay functions (static members: `SzLogging::SetDefaultLogLevel(...)`).
 
 - **All state is native.** Each registration is its own native registration;
-  the SDK keeps no registry, dispatcher or formatter.
+  the SDK keeps no registry, dispatcher or formatter, only a small permanent
+  shell per callback and one mutex serializing its native sink calls.
 - **Senzing 4.5.0 usage rule** (documented, not enforced): change
   registrations, the default callback, the default output or the default format
-  only while no engine threads run — before the first `GetEngine()` /
-  `GetDiagnostic()` or after `Destroy()`. `SetDefaultLogLevel` /
-  `GetEffectiveLogLevel` are safe at any time.
+  only while no engine threads run — before the first initialization of ANY
+  subsystem (`GetEngine()`, `GetDiagnostic()`, `GetConfigManager()`,
+  `GetProduct()`) or after `Destroy()`. Breaking it is undefined behavior inside
+  native (4.5.0 rebuilds its sink list unlocked while logging threads iterate
+  it); the SDK keeps its own memory valid but cannot make native safe.
+  `SetDefaultLogLevel` / `GetEffectiveLogLevel` are safe at any time, also while
+  logging threads run: the SDK serializes them against its other logging calls.
 - **Callbacks** run synchronously on the logging thread: keep them fast, never
   call back into the engine, and note that exceptions they throw are caught and
   discarded at the native boundary. Sink changes from inside a callback throw
-  `SzConfigurationException` on 4.5.0.
-- **File output** (`SzLogOutput::File(path)`) is pre-opened by the SDK (creating
-  missing parent directories) and throws `SzBadInputException` naming the path if
-  it cannot be opened. 4.5.0 flushes it only when the output is replaced or at
+  `SzConfigurationException` on 4.5.0. Do not call `SzLogging` while holding a
+  lock your callback also takes: on a native failure path native logs
+  synchronously into callbacks during the locked call, which then deadlocks.
+- **Default callback format on 4.5.0**: with more than one logging thread, give
+  a default callback (`SetDefaultCallback`) the Bare, Legacy or JSONL format,
+  not Default: native formats it without a lock and the Default formatter's
+  cached timestamp races. Registered callbacks and the stderr/stdout/file/null
+  outputs are unaffected.
+- **File output** (`SzLogOutput::File(path)`) is pre-opened by the SDK in
+  native's own mode (write, create, truncate; creating missing parent
+  directories) and throws `SzBadInputException` naming the path if it cannot be
+  opened (an append-only file included); the previous output and a default
+  callback are then kept. 4.5.0 flushes it only when the output is replaced or at
   exit (not at `Destroy()`); `SetDefaultOutput` resets the default format to
   Legacy, so set the format afterwards.
 - **Registration lifetime**: destroy a registration only before the first
-  engine initialization or after `Destroy()` — declare it before the
+  initialization of any subsystem or after `Destroy()` — declare it before the
   environment (scope exit then destroys the environment first) or call
   `Destroy()` explicitly. Registrations survive `Reinitialize()`.
-- **Leaks by design on 4.5.0**: a replaced default callback, and a registration
-  destroyed from inside a callback, are leaked (no native release hook yet). A
-  registration leaked inside a callback also stays in native's sink list for
-  the rest of the process, keeping the effective level lowered to its level.
+- **Callback lifetime**: native holds a small permanent SDK shell, never the
+  `std::function`. Destroying a registration (or replacing the default
+  callback) deactivates it at once and destroys the `std::function` and its
+  captures exactly once, as soon as no invocation runs it. The shell (a few
+  dozen bytes) is intentionally leaked: at process exit 4.5.0 ignores
+  unregister and may still call it. A registration destroyed from inside a
+  callback is not unregistered: its inactive native registration stays for the
+  rest of the process, native still formats each record for it, and it keeps
+  the effective level lowered to its level.
 - **Errors**: a negative native level/status maps like the Rust SDK: `-1`/`-2`
   → `SzBadInputException`, `-3` (process exit in progress) →
   `SzUnrecoverableException`, anything else → `SzException`.

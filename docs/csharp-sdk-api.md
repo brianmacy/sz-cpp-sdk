@@ -71,8 +71,9 @@ process-global native state with exactly one implementation (libSzLogging), inde
 every `SzEnvironment`, so there is no logging object to create, keep alive or destroy. It needs
 no environment initialization and works before the environment is built and after `Destroy()`;
 the environment uses whatever logging is configured. The Senzing 4.5.0 usage rule still applies:
-change registrations, the default callback, output or format only before the first engine
-initialization or after `Destroy()`. (The eventual C# port: a `static class SzLogging`.) The
+change registrations, the default callback, output or format only before the first
+initialization of any subsystem (engine, diagnostic, config manager, product) or after
+`Destroy()`; breaking it is undefined behavior inside native. (The eventual C# port: a `static class SzLogging`.) The
 environment has no logging accessor.
 
 Static interface (`senzing::sdk::SzLogging`, header `SzLogging.hpp`; a `final` class with only
@@ -121,12 +122,16 @@ callable and `SzLogCallbackOptions` converts from `SzLogLevel`; `SzError::Config
 `status_error` / `level_from_native`); Rust panics → C++ exceptions (caught at the
 native boundary and discarded). Rust's optional `log`-crate forwarding has no C++ counterpart.
 
-Rules (identical to Rust): all state is native; on 4.5.0 change registrations / default
-callback / output / format only while no engine threads run (before first init or after
-`Destroy()`), while level set/get is safe any time; a replaced default callback and a
-registration destroyed inside a callback are leaked (4.5.0 has no release hook); the
-Senzing >= 4.5.1 / 4.6.0 features above throw `SzConfigurationException` naming the native
-function.
+Rules: all state is native; on 4.5.0 change registrations / default callback / output /
+format only while no engine threads run (before the first initialization of any subsystem or
+after `Destroy()`; breaking it is undefined behavior inside native), while level set/get is
+safe any time (the SDK serializes every sink-touching native call under one process-wide
+mutex); native holds a permanent SDK shell per callback, never the callback itself, so a
+destroyed registration or replaced default callback is deactivated at once and its callback
+destroyed exactly once when idle, while the shell is intentionally leaked (4.5.0 ignores
+unregister at process exit); a registration destroyed inside a callback stays registered,
+inactive, for the rest of the process; the Senzing >= 4.5.1 / 4.6.0 features above throw
+`SzConfigurationException` naming the native function.
 
 ## `SzProduct`
 
