@@ -1,14 +1,16 @@
-// SzCoreEnvironment.hpp -- native-backed SzEnvironment implementation + builder.
+// SzCoreEnvironment.hpp -- native-backed SzEnvironment implementation +
+// builder.
 //
 // Ports core/SzCoreEnvironment.cs. Owns one lazily-created, cached instance of
 // each subsystem, guarded by a mutex. Get* accessors call EnsureActive() (which
-// throws SzEnvironmentDestroyedException after Destroy()) and return a non-owning
-// reference to the env-owned subsystem.
+// throws SzEnvironmentDestroyedException after Destroy()) and return a
+// non-owning reference to the env-owned subsystem.
 //
 // All accessors are implemented: GetProduct, GetEngine, GetConfigManager,
-// GetDiagnostic, GetLogging, plus Destroy, IsDestroyed, GetActiveConfigID, and
-// Reinitialize. GetLogging is the exception to the EnsureActive() rule: it
-// works before any native init and after Destroy().
+// GetDiagnostic, plus Destroy, IsDestroyed, GetActiveConfigID, and
+// Reinitialize. Logging is not part of the environment: it is the static
+// SzLogging interface (SzLogging.hpp), and the environment uses whatever
+// logging is configured.
 #ifndef SENZING_SDK_CORE_SZCOREENVIRONMENT_HPP
 #define SENZING_SDK_CORE_SZCOREENVIRONMENT_HPP
 
@@ -75,10 +77,6 @@ public:
     void Reinitialize(int64_t configID) override;
     void Destroy() override;
     bool IsDestroyed() override;
-    /// No liveness check: logging is process-global native state that needs no
-    /// engine initialization, and the 4.5.0 usage rule changes it after
-    /// Destroy(). Returns the process-wide SzCoreLogging instance.
-    SzLogging& GetLogging() override;
 
     // ---- Internal accessors used by owned subsystems ----
     [[nodiscard]] const std::string& GetInstanceName() const noexcept;

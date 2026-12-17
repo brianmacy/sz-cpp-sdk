@@ -63,26 +63,30 @@ SzEnvironment env = SzCoreEnvironment.NewBuilder()
 v4.5.0** (`src/logging.rs`, `src/core/logging.rs`, `src/traits.rs`), which is the reference
 design; the names below are the C#-style PascalCase spelling of that design so the eventual
 C# (and Java/Python) ports can match it name-for-name. Until C# ships it, this section — not
-the C# source — is the contract. Accessor on the environment (C++ addition, not in C# 4.3.0):
+the C# source — is the contract.
+
+`SzLogging` is a **static interface**, not reached through the environment: logging is
+process-global native state with exactly one implementation (libSzLogging), independent of
+every `SzEnvironment`, so there is no logging object to create, keep alive or destroy. It needs
+no environment initialization and works before the environment is built and after `Destroy()`;
+the environment uses whatever logging is configured. (The eventual C# port: a `static class
+SzLogging`.) There is no `SzEnvironment::GetLogging()` (removed in v5, no shim).
+
+Static interface (`senzing::sdk::SzLogging`, header `SzLogging.hpp`; a `final` class with only
+static member functions and deleted constructors):
 
 ```
-SzLogging& GetLogging();   // no liveness check; works before init and after Destroy()
-```
-
-Interface (`senzing::sdk::SzLogging`, header `SzLogging.hpp`):
-
-```
-unique_ptr<SzLogRegistration> RegisterCallback(SzLogCallbackOptions options, SzLogCallback callback);
-unique_ptr<SzLogRegistration> RegisterThreadLocalCallback(SzLogCallbackOptions options, SzLogCallback callback); // SZ-FUTURE
-void        SetDefaultCallback(SzLogCallbackOptions options, SzLogCallback callback);
-void        SetDefaultOutput(SzLogOutput output);
-[[nodiscard]] SzLogOutput GetDefaultOutput();    // SZ-FUTURE
-void        SetDefaultFormat(SzLogFormat format);
-[[nodiscard]] SzLogFormat GetDefaultFormat();    // SZ-FUTURE
-void        SetDefaultLogLevel(SzLogLevel level);
-[[nodiscard]] SzLogLevel GetDefaultLogLevel();   // SZ-FUTURE
-[[nodiscard]] SzLogLevel GetEffectiveLogLevel();
-SzLogCapture CaptureThreadLogs(SzLogCallbackOptions options);   // non-virtual helper; SZ-FUTURE
+static unique_ptr<SzLogRegistration> RegisterCallback(SzLogCallbackOptions options, SzLogCallback callback);
+static unique_ptr<SzLogRegistration> RegisterThreadLocalCallback(SzLogCallbackOptions options, SzLogCallback callback); // SZ-FUTURE
+static void        SetDefaultCallback(SzLogCallbackOptions options, SzLogCallback callback);
+static void        SetDefaultOutput(SzLogOutput output);
+[[nodiscard]] static SzLogOutput GetDefaultOutput();    // SZ-FUTURE
+static void        SetDefaultFormat(SzLogFormat format);
+[[nodiscard]] static SzLogFormat GetDefaultFormat();    // SZ-FUTURE
+static void        SetDefaultLogLevel(SzLogLevel level);
+[[nodiscard]] static SzLogLevel GetDefaultLogLevel();   // SZ-FUTURE
+[[nodiscard]] static SzLogLevel GetEffectiveLogLevel();
+static SzLogCapture CaptureThreadLogs(SzLogCallbackOptions options);   // inline helper; SZ-FUTURE
 ```
 
 Supporting types: `SzLogLevel` (`Trace`..`Critical`, `Off`; native values 0-6), `SzLogFormat`
@@ -104,8 +108,9 @@ precedent `SzException::ErrorCode()` (C# `ErrorCode` property). It also avoids t
 `SetDefault*`, `GetDefault*`, `GetEffectiveLogLevel`) keep method names. Renamed in 4.5.0-2
 (4.5.0-1 shipped `Get*` accessors).
 
-Rust → C++ mapping notes: Rust's `SzLoggingExt` closure helpers (`register`, `set_default`,
-`register_thread_local`) collapse into the methods above because `std::function` accepts any
+Rust → C++ mapping notes: Rust's `pub enum SzLogging {}` (an uninhabited type with associated
+functions) is the C++ `final` class with deleted constructors and static member functions; its
+closure forms (`register`, `set_default`, `register_thread_local`) collapse into the functions above because `std::function` accepts any
 callable and `SzLogCallbackOptions` converts from `SzLogLevel`; `SzError::Configuration` →
 `SzConfigurationException`, `BadInput` → `SzBadInputException`, `Unrecoverable` →
 `SzUnrecoverableException`, `Unknown` → `SzException` (native status/level returns: `-1`/`-2` →

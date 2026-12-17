@@ -183,9 +183,13 @@ oversight.
 
 ## Native logging (`SzLogging`)
 
-`env->GetLogging()` returns the `SzLogging` interface over Senzing's native
-logging (`libSzLogging`, Senzing >= 4.5.0): register callbacks, set the default
-output (stderr, stdout, file, null, or a default callback), format and level.
+`SzLogging` is a static interface over Senzing's native logging
+(`libSzLogging`, Senzing >= 4.5.0): register callbacks, set the default output
+(stderr, stdout, file, null, or a default callback), format and level. Logging
+is process-global native state, independent of every environment: there is no
+logging object to create, keep alive or destroy, it needs no environment
+initialization, and it works before the environment is built and after
+`Destroy()`. The environment uses whatever logging is configured.
 **This API leads the C# SDK** (which has no logging API yet); the design follows
 the Rust SDK v4.5.0 and the names are its C#-style spelling (see
 [`docs/csharp-sdk-api.md`](docs/csharp-sdk-api.md#szlogging--this-api-leads-c-no-c-equivalent-yet)).
@@ -202,35 +206,33 @@ using senzing::sdk::SzLogOutput;
 using senzing::sdk::SzLogRecord;
 using senzing::sdk::SzLogRegistration;
 
-std::unique_ptr<SzLogRegistration> registration;  // declared BEFORE env: destroyed after it
-auto env = senzing::sdk::core::SzCoreEnvironment::NewBuilder()/* ... */.Build();
-SzLogging& logging = env->GetLogging();           // no native init; valid after Destroy()
-logging.SetDefaultOutput(SzLogOutput::Null());    // the callback is the only sink
-registration = logging.RegisterCallback(          // RAII: destroying it unregisters
+SzLogging::SetDefaultOutput(SzLogOutput::Null()); // no environment needed
+auto registration = SzLogging::RegisterCallback(  // RAII: destroying it unregisters
     SzLogLevel::Info,                             // options default to the Bare format
     [](const SzLogRecord& r) {                    // may run concurrently on many threads
         std::cerr << r.Level() << " " << r.Module() << ": " << r << "\n";  // << r: the message
-    });
+    });                                           // declared BEFORE env: destroyed after it
+auto env = senzing::sdk::core::SzCoreEnvironment::NewBuilder()/* ... */.Build();
 auto& engine = env->GetEngine();                  // initialization messages are captured
-// ... use the engine; SetDefaultLogLevel(...) is safe at any time ...
+// ... use the engine; SzLogging::SetDefaultLogLevel(...) is safe at any time ...
 env->Destroy();
 registration.reset();                             // after Destroy: nothing else is logging
-logging.SetDefaultOutput(SzLogOutput::Stderr());
+SzLogging::SetDefaultOutput(SzLogOutput::Stderr());
 ```
 
 `SzLogRecord`, `SzLogOutput`, `SzLogCallbackOptions` and `SzLogRegistration`
 expose property-style accessors named like the C# properties they will become
 (`Level()`, `Module()`, `ThreadHash()`, `Message()`, `Timestamp()`, `ThreadID()`,
 `OutputType()`, `Path()`, `IsAppend()`, `MinLevel()`, `Format()`), as
-`SzException::ErrorCode()` does; `SzLogging`'s own `Get*`/`Set*` methods stay
-methods.
+`SzException::ErrorCode()` does; `SzLogging`'s own `Get*`/`Set*` functions
+stay functions (static members: `SzLogging::SetDefaultLogLevel(...)`).
 
 - **All state is native.** Each registration is its own native registration;
   the SDK keeps no registry, dispatcher or formatter.
 - **Senzing 4.5.0 usage rule** (documented, not enforced): change
   registrations, the default callback, the default output or the default format
-  only while no engine threads run — before the first `GetEngine()` /
-  `GetDiagnostic()` or after `Destroy()`. `SetDefaultLogLevel` /
+  only while no engine threads run — before the environment is built
+  (`Build()` runs the native init) or after `Destroy()`. `SetDefaultLogLevel` /
   `GetEffectiveLogLevel` are safe at any time.
 - **Callbacks** run synchronously on the logging thread: keep them fast, never
   call back into the engine, and note that exceptions they throw are caught and

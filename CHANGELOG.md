@@ -12,6 +12,29 @@ used `4.3.0` for the mirrored C# SDK API version instead.
 
 ## [Unreleased]
 
+### Changed (breaking: Senzing v5)
+
+- **Logging is independent of the environment.** `SzLogging` is now a static
+  interface (a `final` class with only static member functions and deleted
+  constructors) instead of an abstract class reached through
+  `SzEnvironment::GetLogging()`: logging is process-global native state with
+  one implementation (libSzLogging), so there is no logging object to create,
+  keep alive or destroy, and no lifetime or ordering requirement between the
+  logging interface and the environment. The environment uses whatever logging
+  is configured. Method names are unchanged. Removed with no shim:
+  `SzEnvironment::GetLogging()` (and the `SzCoreEnvironment` override),
+  `senzing::sdk::core::SzCoreLogging` and its `GetInstance()` singleton (folded
+  into `SzLogging`, implemented in `src/core/SzLogging.cpp`); `SzEnvironment.hpp`
+  no longer includes `SzLogging.hpp`. Migration:
+  `env->GetLogging().SetDefaultLogLevel(level)` becomes
+  `SzLogging::SetDefaultLogLevel(level)`, and `logging.RegisterCallback(..)`
+  becomes `SzLogging::RegisterCallback(..)`. The registration-lifetime rules of
+  the Senzing 4.5.0 binding (no native release hook) are unchanged.
+  `SzCoreLoggingTest` / `SzCoreLoggingEngineTest` are renamed
+  `SzLoggingNativeTest` / `SzLoggingEngineTest` (`test/SzLoggingNativeTest.cpp`).
+- The test binary links `GTest::gtest_main` only (it brings `GTest::gtest`),
+  which removes Apple ld's "ignoring duplicate libraries: libgtest.a" warning.
+
 ### Removed
 
 - `SzCoreEnvironment::Builder::VerboseLogging` and `SzCoreEnvironment::IsVerboseLogging`
