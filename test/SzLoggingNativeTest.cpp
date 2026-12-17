@@ -1,10 +1,10 @@
-// SzCoreLoggingTest.cpp -- SzLogging tests against the REAL native
+// SzLoggingNativeTest.cpp -- SzLogging tests against the REAL native
 // libSzLogging (no mocks). Port of the Rust SDK's tests/sz_logging_test.rs
 // (sz-rust-sdk v4.5.0); C# has no SzLogging yet.
 //
-// Written for the Senzing 4.5.0 API and its usage rule: registrations and
-// default-output changes happen only while nothing else logs (no engine is
-// initialized, or before init / after Destroy()). Logging is process-global
+// Written for the v5 native contract (libSzLogging.h): every function may be
+// called at any time from any thread, also while an environment is running and
+// logging. Logging is process-global
 // native state, so every fixture silences the default output on SetUp and
 // resets output, format and level on TearDown (CTest also runs each test in its
 // own process).
@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -47,7 +48,6 @@
 #include "senzing/sdk/SzException.hpp"
 #include "senzing/sdk/SzLogging.hpp"
 #include "senzing/sdk/core/SzCoreEnvironment.hpp"
-#include "senzing/sdk/core/SzCoreLogging.hpp"
 #include "sz_logging_detail.hpp"  // internal: drives the trampoline directly
 #include "sz_test_repo.hpp"
 
@@ -69,12 +69,9 @@ using senzing::sdk::SzLogOutput;
 using senzing::sdk::SzLogRecord;
 using senzing::sdk::SzLogRegistration;
 using senzing::sdk::core::SzCoreEnvironment;
-using senzing::sdk::core::SzCoreLogging;
 
 constexpr const char* kNewer = "requires Senzing >= 4.5.1/4.6.0";
 constexpr const char* kSinkFailure = "Failed to create file log sink";
-
-SzLogging& Logging() { return SzCoreLogging::GetInstance(); }
 
 /// Asserts that `action` throws the "requires a newer Senzing" stub error
 /// (SzConfigurationException) naming `function`.
@@ -164,7 +161,7 @@ private:
 /// SetDefaultOutput does not count as user configuration (init still applies
 /// ERROR); SetDefaultFormat / SetDefaultLogLevel do, for the rest of the
 /// process.
-void QuietLogging() { Logging().SetDefaultOutput(SzLogOutput::Null()); }
+void QuietLogging() { SzLogging::SetDefaultOutput(SzLogOutput::Null()); }
 
 /// Set once ResetLogging() ran: native logging is user-configured for the rest
 /// of this process. CTest runs each test in its own process, so it is false at
@@ -175,15 +172,15 @@ bool g_userConfigured = false;
 void ResetLogging() {
     g_userConfigured = true;
     try {
-        Logging().SetDefaultOutput(SzLogOutput::Stderr());
-        Logging().SetDefaultFormat(SzLogFormat::Legacy);
-        Logging().SetDefaultLogLevel(SzLogLevel::Error);
+        SzLogging::SetDefaultOutput(SzLogOutput::Stderr());
+        SzLogging::SetDefaultFormat(SzLogFormat::Legacy);
+        SzLogging::SetDefaultLogLevel(SzLogLevel::Error);
     } catch (const std::exception& e) {
         ADD_FAILURE() << "logging reset failed: " << e.what();
     }
 }
 
-class SzCoreLoggingTest : public ::testing::Test {
+class SzLoggingNativeTest : public ::testing::Test {
 protected:
     void SetUp() override { QuietLogging(); }
     void TearDown() override { ResetLogging(); }
@@ -191,10 +188,10 @@ protected:
 
 // ---- registration ----
 
-TEST_F(SzCoreLoggingTest, TestRegisterDeliversAndDestroyFreesCallback) {
+TEST_F(SzLoggingNativeTest, TestRegisterDeliversAndDestroyFreesCallback) {
     auto collector = std::make_shared<Collector>();
     auto registration =
-        Logging().RegisterCallback(SzLogLevel::Error, Into(collector));
+        SzLogging::RegisterCallback(SzLogLevel::Error, Into(collector));
     ASSERT_NE(registration, nullptr);
     EXPECT_EQ(collector.use_count(), 2) << "the callback holds a copy";
 
@@ -215,19 +212,19 @@ TEST_F(SzCoreLoggingTest, TestRegisterDeliversAndDestroyFreesCallback) {
     EXPECT_TRUE(collector->Take().empty());
 }
 
-TEST_F(SzCoreLoggingTest, TestFormatsForRegisteredCallbacks) {
+TEST_F(SzLoggingNativeTest, TestFormatsForRegisteredCallbacks) {
     std::vector<std::pair<SzLogFormat, std::shared_ptr<Collector>>> sinks;
     std::vector<std::unique_ptr<SzLogRegistration>> registrations;
     for (const SzLogFormat format : SzLogFormats) {
         auto collector = std::make_shared<Collector>();
-        registrations.push_back(Logging().RegisterCallback(
+        registrations.push_back(SzLogging::RegisterCallback(
             SzLogCallbackOptions(SzLogLevel::Error).WithFormat(format),
             Into(collector)));
         sinks.emplace_back(format, collector);
     }
     auto defaults = std::make_shared<Collector>();
     registrations.push_back(
-        Logging().RegisterCallback(SzLogLevel::Error, Into(defaults)));
+        SzLogging::RegisterCallback(SzLogLevel::Error, Into(defaults)));
     EmitError("formats");
     registrations.clear();
 
@@ -263,38 +260,38 @@ TEST_F(SzCoreLoggingTest, TestFormatsForRegisteredCallbacks) {
     }
 }
 
-TEST_F(SzCoreLoggingTest, TestLevelFilteringAndEffectiveLevel) {
-    Logging().SetDefaultLogLevel(SzLogLevel::Error);
-    EXPECT_EQ(Logging().GetEffectiveLogLevel(), SzLogLevel::Error);
+TEST_F(SzLoggingNativeTest, TestLevelFilteringAndEffectiveLevel) {
+    SzLogging::SetDefaultLogLevel(SzLogLevel::Error);
+    EXPECT_EQ(SzLogging::GetEffectiveLogLevel(), SzLogLevel::Error);
 
     auto calls = std::make_shared<std::atomic<int>>(0);
-    auto critical = Logging().RegisterCallback(
+    auto critical = SzLogging::RegisterCallback(
         SzLogLevel::Critical, [calls](const SzLogRecord&) { ++*calls; });
     EmitError("filtered");
     EXPECT_EQ(calls->load(), 0) << "ERROR is below CRITICAL";
 
-    auto debug = Logging().RegisterCallback(SzLogLevel::Debug,
-                                            [](const SzLogRecord&) {});
-    EXPECT_EQ(Logging().GetEffectiveLogLevel(), SzLogLevel::Debug)
+    auto debug = SzLogging::RegisterCallback(SzLogLevel::Debug,
+                                             [](const SzLogRecord&) {});
+    EXPECT_EQ(SzLogging::GetEffectiveLogLevel(), SzLogLevel::Debug)
         << "min over sinks";
     debug.reset();
-    EXPECT_EQ(Logging().GetEffectiveLogLevel(), SzLogLevel::Error);
+    EXPECT_EQ(SzLogging::GetEffectiveLogLevel(), SzLogLevel::Error);
     critical.reset();
 }
 
-TEST_F(SzCoreLoggingTest, TestRegistrationSetLevelAndLevelAreStubbed) {
-    auto registration = Logging().RegisterCallback(SzLogLevel::Error,
-                                                   [](const SzLogRecord&) {});
+TEST_F(SzLoggingNativeTest, TestRegistrationSetLevelAndLevelAreStubbed) {
+    auto registration = SzLogging::RegisterCallback(SzLogLevel::Error,
+                                                    [](const SzLogRecord&) {});
     ExpectRequiresNewer([&] { registration->SetLevel(SzLogLevel::Trace); },
                         "SzLogging_setCallbackLevel");
     ExpectRequiresNewer([&] { (void)registration->Level(); },
                         "SzLogging_getCallbackLevel");
 }
 
-TEST_F(SzCoreLoggingTest, TestUnregisterIsIdempotent) {
+TEST_F(SzLoggingNativeTest, TestUnregisterIsIdempotent) {
     auto collector = std::make_shared<Collector>();
     auto registration =
-        Logging().RegisterCallback(SzLogLevel::Error, Into(collector));
+        SzLogging::RegisterCallback(SzLogLevel::Error, Into(collector));
     registration->Unregister();
     EXPECT_EQ(collector.use_count(), 1) << "freed by Unregister()";
     registration->Unregister();  // no-op
@@ -303,14 +300,14 @@ TEST_F(SzCoreLoggingTest, TestUnregisterIsIdempotent) {
     registration.reset();  // destructor after Unregister(): no-op
 }
 
-TEST_F(SzCoreLoggingTest, TestLeakKeepsCallbackRegistered) {
+TEST_F(SzLoggingNativeTest, TestLeakKeepsCallbackRegistered) {
     // The leaked callback stays registered for the rest of this process; it
     // only appends to a collector it co-owns, so it is harmless to later tests
     // run in the same process (level ERROR never lowers their effective level
     // below the ERROR default they assert).
     auto collector = std::make_shared<Collector>();
     auto registration =
-        Logging().RegisterCallback(SzLogLevel::Error, Into(collector));
+        SzLogging::RegisterCallback(SzLogLevel::Error, Into(collector));
     registration->Leak();
     registration.reset();  // does NOT unregister
     EXPECT_EQ(collector.use_count(), 2) << "never freed";
@@ -318,41 +315,41 @@ TEST_F(SzCoreLoggingTest, TestLeakKeepsCallbackRegistered) {
     EXPECT_EQ(collector->Messages("leaked").size(), 1U);
 }
 
-TEST_F(SzCoreLoggingTest, TestInvalidArgumentsAreBadInput) {
-    EXPECT_THROW((void)Logging().RegisterCallback(SzLogLevel::Error, nullptr),
+TEST_F(SzLoggingNativeTest, TestInvalidArgumentsAreBadInput) {
+    EXPECT_THROW((void)SzLogging::RegisterCallback(SzLogLevel::Error, nullptr),
                  SzBadInputException);
-    EXPECT_THROW(Logging().SetDefaultCallback(SzLogLevel::Error, nullptr),
+    EXPECT_THROW(SzLogging::SetDefaultCallback(SzLogLevel::Error, nullptr),
                  SzBadInputException);
     const auto badLevel = static_cast<SzLogLevel>(7);
     const auto badFormat = static_cast<SzLogFormat>(-1);
     const auto noop = [](const SzLogRecord&) {};
-    EXPECT_THROW((void)Logging().RegisterCallback(badLevel, noop),
+    EXPECT_THROW((void)SzLogging::RegisterCallback(badLevel, noop),
                  SzBadInputException);
-    EXPECT_THROW((void)Logging().RegisterCallback(
+    EXPECT_THROW((void)SzLogging::RegisterCallback(
                      SzLogCallbackOptions(SzLogLevel::Error, badFormat), noop),
                  SzBadInputException);
-    EXPECT_THROW(Logging().SetDefaultCallback(badLevel, noop),
+    EXPECT_THROW(SzLogging::SetDefaultCallback(badLevel, noop),
                  SzBadInputException);
-    EXPECT_THROW(Logging().SetDefaultFormat(badFormat), SzBadInputException);
-    EXPECT_THROW(Logging().SetDefaultLogLevel(badLevel), SzBadInputException);
-    EXPECT_THROW(Logging().SetDefaultLogLevel(static_cast<SzLogLevel>(-1)),
+    EXPECT_THROW(SzLogging::SetDefaultFormat(badFormat), SzBadInputException);
+    EXPECT_THROW(SzLogging::SetDefaultLogLevel(badLevel), SzBadInputException);
+    EXPECT_THROW(SzLogging::SetDefaultLogLevel(static_cast<SzLogLevel>(-1)),
                  SzBadInputException);
-    EXPECT_EQ(Logging().GetEffectiveLogLevel(), SzLogLevel::Error)
+    EXPECT_EQ(SzLogging::GetEffectiveLogLevel(), SzLogLevel::Error)
         << "nothing reached native";
 }
 
 // ---- stubs (Senzing >= 4.5.1 / 4.6.0) ----
 
-TEST_F(SzCoreLoggingTest, TestDefaultGettersAreStubbed) {
-    ExpectRequiresNewer([] { (void)Logging().GetDefaultOutput(); },
+TEST_F(SzLoggingNativeTest, TestDefaultGettersAreStubbed) {
+    ExpectRequiresNewer([] { (void)SzLogging::GetDefaultOutput(); },
                         "SzLogging_getDefaultOutput");
-    ExpectRequiresNewer([] { (void)Logging().GetDefaultFormat(); },
+    ExpectRequiresNewer([] { (void)SzLogging::GetDefaultFormat(); },
                         "SzLogging_getDefaultFormatter");
-    ExpectRequiresNewer([] { (void)Logging().GetDefaultLogLevel(); },
+    ExpectRequiresNewer([] { (void)SzLogging::GetDefaultLogLevel(); },
                         "SzLogging_getDefaultLogLevel");
 }
 
-TEST_F(SzCoreLoggingTest, TestRecordTimestampAndThreadIDAreNull) {
+TEST_F(SzLoggingNativeTest, TestRecordTimestampAndThreadIDAreNull) {
     struct Fields {
         bool timestamp = true;
         bool timestampNs = true;
@@ -360,7 +357,7 @@ TEST_F(SzCoreLoggingTest, TestRecordTimestampAndThreadIDAreNull) {
         int calls = 0;
     };
     auto fields = std::make_shared<Fields>();
-    auto registration = Logging().RegisterCallback(
+    auto registration = SzLogging::RegisterCallback(
         SzLogLevel::Error, [fields](const SzLogRecord& r) {
             fields->timestamp = r.Timestamp().has_value();
             fields->timestampNs = r.TimestampNs().has_value();
@@ -375,15 +372,15 @@ TEST_F(SzCoreLoggingTest, TestRecordTimestampAndThreadIDAreNull) {
     EXPECT_FALSE(fields->threadID);
 }
 
-TEST_F(SzCoreLoggingTest, TestThreadLocalRequiresNewerSenzing) {
-    Logging().SetDefaultLogLevel(SzLogLevel::Error);
+TEST_F(SzLoggingNativeTest, TestThreadLocalRequiresNewerSenzing) {
+    SzLogging::SetDefaultLogLevel(SzLogLevel::Error);
     const std::string tl = "SzLogging_registerThreadLocalCallback, GDEV-4960";
     auto freed = std::make_shared<std::atomic<bool>>(false);
     {
         auto flag = std::make_shared<DropFlag>(freed);
         ExpectRequiresNewer(
             [&] {
-                (void)Logging().RegisterThreadLocalCallback(
+                (void)SzLogging::RegisterThreadLocalCallback(
                     SzLogLevel::Trace,
                     [keep = std::move(flag)](const SzLogRecord&) {});
             },
@@ -392,45 +389,45 @@ TEST_F(SzCoreLoggingTest, TestThreadLocalRequiresNewerSenzing) {
     EXPECT_TRUE(freed->load()) << "the refused callback is destroyed";
     ExpectRequiresNewer(
         [] {
-            (void)Logging().RegisterThreadLocalCallback(
+            (void)SzLogging::RegisterThreadLocalCallback(
                 SzLogCallbackOptions(SzLogLevel::Info, SzLogFormat::Legacy),
                 [](const SzLogRecord&) {});
         },
         tl);
     ExpectRequiresNewer(
-        [] { (void)Logging().CaptureThreadLogs(SzLogLevel::Error); }, tl);
-    EXPECT_EQ(Logging().GetEffectiveLogLevel(), SzLogLevel::Error)
+        [] { (void)SzLogging::CaptureThreadLogs(SzLogLevel::Error); }, tl);
+    EXPECT_EQ(SzLogging::GetEffectiveLogLevel(), SzLogLevel::Error)
         << "nothing was registered natively (TRACE would lower it)";
 }
 
 // ---- default output ----
 
-TEST_F(SzCoreLoggingTest, TestDefaultOutputArgumentErrors) {
-    EXPECT_THROW(Logging().SetDefaultOutput(SzLogOutput::Callback()),
+TEST_F(SzLoggingNativeTest, TestDefaultOutputArgumentErrors) {
+    EXPECT_THROW(SzLogging::SetDefaultOutput(SzLogOutput::Callback()),
                  SzBadInputException)
         << "Callback is get-only";
-    EXPECT_THROW(Logging().SetDefaultOutput(SzLogOutput::File("")),
+    EXPECT_THROW(SzLogging::SetDefaultOutput(SzLogOutput::File("")),
                  SzBadInputException)
         << "empty path";
-    EXPECT_THROW(Logging().SetDefaultOutput(
+    EXPECT_THROW(SzLogging::SetDefaultOutput(
                      SzLogOutput::File(std::string{"a\0b.log", 7})),
                  SzBadInputException)
         << "NUL byte";
     const fs::path path = ScratchDir() / "append.log";
     fs::remove(path);
     ExpectRequiresNewer(
-        [&] { Logging().SetDefaultOutput(SzLogOutput::AppendFile(path)); },
+        [&] { SzLogging::SetDefaultOutput(SzLogOutput::AppendFile(path)); },
         "SZ_LOG_OUTPUT_FILE_APPEND");
     EXPECT_FALSE(fs::exists(path)) << "the stub does not touch the file";
 }
 
-TEST_F(SzCoreLoggingTest, TestDefaultOutputUnopenableFileIsBadInput) {
+TEST_F(SzLoggingNativeTest, TestDefaultOutputUnopenableFileIsBadInput) {
     auto collector = std::make_shared<Collector>();
     auto registration =
-        Logging().RegisterCallback(SzLogLevel::Error, Into(collector));
+        SzLogging::RegisterCallback(SzLogLevel::Error, Into(collector));
     const fs::path path = UnopenablePath("rejected");
     try {
-        Logging().SetDefaultOutput(SzLogOutput::File(path));
+        SzLogging::SetDefaultOutput(SzLogOutput::File(path));
         ADD_FAILURE() << "expected SzBadInputException";
     } catch (const SzBadInputException& e) {
         EXPECT_NE(std::string{e.what()}.find("rejected.log"), std::string::npos)
@@ -441,12 +438,12 @@ TEST_F(SzCoreLoggingTest, TestDefaultOutputUnopenableFileIsBadInput) {
         << "rejected before native: no ERROR is logged";
 }
 
-TEST_F(SzCoreLoggingTest, TestDefaultOutputDirectoryPathIsBadInput) {
+TEST_F(SzLoggingNativeTest, TestDefaultOutputDirectoryPathIsBadInput) {
     // The parent exists, but the path itself is a directory: the open fails.
     const fs::path dir = ScratchDir() / "a-directory";
     fs::create_directories(dir);
     try {
-        Logging().SetDefaultOutput(SzLogOutput::File(dir));
+        SzLogging::SetDefaultOutput(SzLogOutput::File(dir));
         ADD_FAILURE() << "expected SzBadInputException";
     } catch (const SzBadInputException& e) {
         EXPECT_NE(std::string{e.what()}.find("cannot open log file"),
@@ -457,13 +454,13 @@ TEST_F(SzCoreLoggingTest, TestDefaultOutputDirectoryPathIsBadInput) {
     }
 }
 
-TEST_F(SzCoreLoggingTest, TestDefaultOutputFileNonAsciiPath) {
+TEST_F(SzLoggingNativeTest, TestDefaultOutputFileNonAsciiPath) {
     // The path reaches native as UTF-8 (path::u8string()) on every platform.
     const fs::path path =
         ScratchDir() / fs::path(u8"caf\u00e9-\u65e5\u672c-\U0001F600.log");
     fs::remove(path);
-    Logging().SetDefaultOutput(SzLogOutput::File(path));
-    Logging().SetDefaultOutput(SzLogOutput::Null());
+    SzLogging::SetDefaultOutput(SzLogOutput::File(path));
+    SzLogging::SetDefaultOutput(SzLogOutput::Null());
     EXPECT_TRUE(fs::is_regular_file(path)) << "native opened the same file";
     fs::remove(path);
 }
@@ -492,7 +489,7 @@ void ExpectPlainSzException(const std::function<void()>& action,
     }
 }
 
-TEST(SzCoreLoggingStatusTest, TestStatusMapping) {
+TEST(SzLoggingStatusTest, TestStatusMapping) {
     using senzing::sdk::SzUnrecoverableException;
     using senzing::sdk::core::detail::CheckLogStatus;
     using senzing::sdk::core::detail::LogLevelFromNative;
@@ -526,7 +523,7 @@ TEST(SzCoreLoggingStatusTest, TestStatusMapping) {
 
 // ---- the trampoline, driven the way native calls it ----
 
-TEST_F(SzCoreLoggingTest, TestTrampolineDeliversAndFilters) {
+TEST_F(SzLoggingNativeTest, TestTrampolineDeliversAndFilters) {
     using senzing::sdk::core::detail::InsideLogCallback;
     using senzing::sdk::core::detail::LogCallbackSlot;
     using senzing::sdk::core::detail::OnLogCallback;
@@ -557,28 +554,28 @@ TEST_F(SzCoreLoggingTest, TestTrampolineDeliversAndFilters) {
     EXPECT_EQ(calls->load(), 1) << "an inactive slot is not called";
 }
 
-TEST_F(SzCoreLoggingTest,
+TEST_F(SzLoggingNativeTest,
        TestDefaultOutputFileCreatesMissingParentDirectories) {
     const auto stamp =
         std::chrono::system_clock::now().time_since_epoch().count();
     const fs::path dir = ScratchDir() / ("missing-" + std::to_string(stamp));
     const fs::path path = dir / "nested" / "sz.log";
-    Logging().SetDefaultOutput(SzLogOutput::File(path));
-    Logging().SetDefaultOutput(SzLogOutput::Null());
+    SzLogging::SetDefaultOutput(SzLogOutput::File(path));
+    SzLogging::SetDefaultOutput(SzLogOutput::Null());
     EXPECT_TRUE(fs::is_regular_file(path)) << "created like native does";
     std::error_code ec;
     fs::remove_all(dir, ec);
 }
 
-TEST_F(SzCoreLoggingTest, TestDefaultOutputFileTruncatesAndKeepsPrevious) {
-    Logging().SetDefaultLogLevel(SzLogLevel::Error);
+TEST_F(SzLoggingNativeTest, TestDefaultOutputFileTruncatesAndKeepsPrevious) {
+    SzLogging::SetDefaultLogLevel(SzLogLevel::Error);
     const fs::path path = ScratchDir() / "truncate.log";
     std::ofstream{path} << "PREEXISTING\n";
 
-    Logging().SetDefaultOutput(SzLogOutput::File(path));
+    SzLogging::SetDefaultOutput(SzLogOutput::File(path));
     // The failed open is logged to the previous output: still this file.
     EmitError("truncate-run");
-    Logging().SetDefaultOutput(SzLogOutput::Null());  // flush + close
+    SzLogging::SetDefaultOutput(SzLogOutput::Null());  // flush + close
     std::stringstream text;
     text << std::ifstream{path}.rdbuf();
     EXPECT_EQ(text.str().find("PREEXISTING"), std::string::npos)
@@ -586,14 +583,14 @@ TEST_F(SzCoreLoggingTest, TestDefaultOutputFileTruncatesAndKeepsPrevious) {
     EXPECT_NE(text.str().find("truncate-run"), std::string::npos) << text.str();
 }
 
-TEST_F(SzCoreLoggingTest, TestDefaultOutputJsonlFile) {
+TEST_F(SzLoggingNativeTest, TestDefaultOutputJsonlFile) {
     const fs::path path = ScratchDir() / "default.jsonl";
-    Logging().SetDefaultLogLevel(SzLogLevel::Error);
+    SzLogging::SetDefaultLogLevel(SzLogLevel::Error);
     // 4.5.0: setting the output resets the format to LEGACY; format after.
-    Logging().SetDefaultOutput(SzLogOutput::File(path));
-    Logging().SetDefaultFormat(SzLogFormat::Jsonl);
+    SzLogging::SetDefaultOutput(SzLogOutput::File(path));
+    SzLogging::SetDefaultFormat(SzLogFormat::Jsonl);
     EmitError("jsonl-file");
-    Logging().SetDefaultOutput(SzLogOutput::Null());
+    SzLogging::SetDefaultOutput(SzLogOutput::Null());
 
     std::ifstream in{path};
     std::string line;
@@ -610,23 +607,23 @@ TEST_F(SzCoreLoggingTest, TestDefaultOutputJsonlFile) {
         << "JSONL spells levels in lower case: " << found;
 }
 
-TEST_F(SzCoreLoggingTest, TestDefaultOutputStreams) {
-    Logging().SetDefaultLogLevel(SzLogLevel::Error);
-    Logging().SetDefaultOutput(SzLogOutput::Stdout());
-    Logging().SetDefaultFormat(SzLogFormat::Bare);
+TEST_F(SzLoggingNativeTest, TestDefaultOutputStreams) {
+    SzLogging::SetDefaultLogLevel(SzLogLevel::Error);
+    SzLogging::SetDefaultOutput(SzLogOutput::Stdout());
+    SzLogging::SetDefaultFormat(SzLogFormat::Bare);
     ::testing::internal::CaptureStdout();
     EmitError("to-stdout");
     const std::string out = ::testing::internal::GetCapturedStdout();
     EXPECT_NE(out.find("to-stdout"), std::string::npos) << out;
 
-    Logging().SetDefaultOutput(SzLogOutput::Stderr());
-    Logging().SetDefaultFormat(SzLogFormat::Bare);
+    SzLogging::SetDefaultOutput(SzLogOutput::Stderr());
+    SzLogging::SetDefaultFormat(SzLogFormat::Bare);
     ::testing::internal::CaptureStderr();
     EmitError("to-stderr");
     const std::string err = ::testing::internal::GetCapturedStderr();
     EXPECT_NE(err.find("to-stderr"), std::string::npos) << err;
 
-    Logging().SetDefaultOutput(SzLogOutput::Null());
+    SzLogging::SetDefaultOutput(SzLogOutput::Null());
     ::testing::internal::CaptureStderr();
     EmitError("to-null");
     EXPECT_EQ(::testing::internal::GetCapturedStderr().find("to-null"),
@@ -635,12 +632,12 @@ TEST_F(SzCoreLoggingTest, TestDefaultOutputStreams) {
 
 // ---- default callback ----
 
-TEST_F(SzCoreLoggingTest, TestDefaultCallbackWithFormat) {
+TEST_F(SzLoggingNativeTest, TestDefaultCallbackWithFormat) {
     auto freed = std::make_shared<std::atomic<bool>>(false);
     auto collector = std::make_shared<Collector>();
     {
         auto flag = std::make_shared<DropFlag>(freed);
-        Logging().SetDefaultCallback(
+        SzLogging::SetDefaultCallback(
             SzLogCallbackOptions(SzLogLevel::Error)
                 .WithFormat(SzLogFormat::Bare),
             [collector, keep = std::move(flag)](const SzLogRecord& r) {
@@ -653,15 +650,15 @@ TEST_F(SzCoreLoggingTest, TestDefaultCallbackWithFormat) {
     EXPECT_EQ(messages[0].rfind(kSinkFailure, 0), 0U)
         << "BARE: " << messages[0];
 
-    Logging().SetDefaultOutput(SzLogOutput::Null());
+    SzLogging::SetDefaultOutput(SzLogOutput::Null());
     EmitError("default-callback-replaced");
     EXPECT_TRUE(collector->Take().empty()) << "replaced: not called";
     EXPECT_FALSE(freed->load()) << "4.5.0: the replaced callback is leaked";
 }
 
-TEST_F(SzCoreLoggingTest, TestDefaultCallbackLegacyFormat) {
+TEST_F(SzLoggingNativeTest, TestDefaultCallbackLegacyFormat) {
     auto collector = std::make_shared<Collector>();
-    Logging().SetDefaultCallback(
+    SzLogging::SetDefaultCallback(
         SzLogCallbackOptions(SzLogLevel::Error, SzLogFormat::Legacy),
         Into(collector));
     EmitError("default-legacy");
@@ -672,7 +669,7 @@ TEST_F(SzCoreLoggingTest, TestDefaultCallbackLegacyFormat) {
         << messages[0];
 }
 
-TEST_F(SzCoreLoggingTest, TestDefaultCallbackReplacedByDefaultCallback) {
+TEST_F(SzLoggingNativeTest, TestDefaultCallbackReplacedByDefaultCallback) {
     auto firstFreed = std::make_shared<std::atomic<bool>>(false);
     auto secondFreed = std::make_shared<std::atomic<bool>>(false);
     auto first = std::make_shared<Collector>();
@@ -680,10 +677,10 @@ TEST_F(SzCoreLoggingTest, TestDefaultCallbackReplacedByDefaultCallback) {
     {
         auto flag1 = std::make_shared<DropFlag>(firstFreed);
         auto flag2 = std::make_shared<DropFlag>(secondFreed);
-        Logging().SetDefaultCallback(
+        SzLogging::SetDefaultCallback(
             SzLogLevel::Error,
             [first, flag1](const SzLogRecord& r) { first->Add(r); });
-        Logging().SetDefaultCallback(
+        SzLogging::SetDefaultCallback(
             SzLogLevel::Error,
             [second, flag2](const SzLogRecord& r) { second->Add(r); });
     }
@@ -697,13 +694,13 @@ TEST_F(SzCoreLoggingTest, TestDefaultCallbackReplacedByDefaultCallback) {
 
 // ---- inside-callback rules ----
 
-TEST_F(SzCoreLoggingTest, TestDestroyInsideOwnCallbackDeactivatesAndLeaks) {
+TEST_F(SzLoggingNativeTest, TestDestroyInsideOwnCallbackDeactivatesAndLeaks) {
     auto freed = std::make_shared<std::atomic<bool>>(false);
     auto calls = std::make_shared<std::atomic<int>>(0);
     auto self = std::make_shared<std::unique_ptr<SzLogRegistration>>();
     {
         auto flag = std::make_shared<DropFlag>(freed);
-        *self = Logging().RegisterCallback(
+        *self = SzLogging::RegisterCallback(
             SzLogLevel::Error,
             [keep = std::move(flag), calls, own = self](const SzLogRecord&) {
                 ++*calls;
@@ -716,12 +713,12 @@ TEST_F(SzCoreLoggingTest, TestDestroyInsideOwnCallbackDeactivatesAndLeaks) {
     EXPECT_FALSE(freed->load()) << "leaked: it may still be running on 4.5.0";
 }
 
-TEST_F(SzCoreLoggingTest, TestDestroyOtherRegistrationInsideCallback) {
+TEST_F(SzLoggingNativeTest, TestDestroyOtherRegistrationInsideCallback) {
     auto bCalls = std::make_shared<std::atomic<int>>(0);
     auto bSlot = std::make_shared<std::unique_ptr<SzLogRegistration>>();
-    *bSlot = Logging().RegisterCallback(
+    *bSlot = SzLogging::RegisterCallback(
         SzLogLevel::Error, [bCalls](const SzLogRecord&) { ++*bCalls; });
-    auto a = Logging().RegisterCallback(
+    auto a = SzLogging::RegisterCallback(
         SzLogLevel::Error, [bSlot](const SzLogRecord&) { bSlot->reset(); });
 
     EmitError("cross-drop-1");  // B may run before A in this delivery
@@ -732,7 +729,7 @@ TEST_F(SzCoreLoggingTest, TestDestroyOtherRegistrationInsideCallback) {
     a.reset();
 }
 
-TEST_F(SzCoreLoggingTest, TestSinkChangesInsideCallbackAreRefused) {
+TEST_F(SzLoggingNativeTest, TestSinkChangesInsideCallbackAreRefused) {
     struct Outcome {
         std::string name;
         std::string error;  // empty: succeeded
@@ -747,23 +744,23 @@ TEST_F(SzCoreLoggingTest, TestSinkChangesInsideCallbackAreRefused) {
             outcomes->push_back({name, e.what()});
         }
     };
-    auto registration = Logging().RegisterCallback(
+    auto registration = SzLogging::RegisterCallback(
         SzLogLevel::Error, [attempt](const SzLogRecord&) {
             const auto noop = [](const SzLogRecord&) {};
             attempt("RegisterCallback", [&] {
-                (void)Logging().RegisterCallback(SzLogLevel::Info, noop);
+                (void)SzLogging::RegisterCallback(SzLogLevel::Info, noop);
             });
             attempt("SetDefaultOutput",
-                    [] { Logging().SetDefaultOutput(SzLogOutput::Null()); });
+                    [] { SzLogging::SetDefaultOutput(SzLogOutput::Null()); });
             attempt("SetDefaultFormat",
-                    [] { Logging().SetDefaultFormat(SzLogFormat::Bare); });
+                    [] { SzLogging::SetDefaultFormat(SzLogFormat::Bare); });
             attempt("SetDefaultCallback", [&] {
-                Logging().SetDefaultCallback(SzLogLevel::Info, noop);
+                SzLogging::SetDefaultCallback(SzLogLevel::Info, noop);
             });
             attempt("SetDefaultLogLevel",
-                    [] { Logging().SetDefaultLogLevel(SzLogLevel::Error); });
+                    [] { SzLogging::SetDefaultLogLevel(SzLogLevel::Error); });
             attempt("GetEffectiveLogLevel",
-                    [] { (void)Logging().GetEffectiveLogLevel(); });
+                    [] { (void)SzLogging::GetEffectiveLogLevel(); });
         });
     EmitError("inside");
     registration.reset();
@@ -781,9 +778,9 @@ TEST_F(SzCoreLoggingTest, TestSinkChangesInsideCallbackAreRefused) {
     }
 }
 
-TEST_F(SzCoreLoggingTest, TestExceptionsInCallbackDoNotCrossFfi) {
+TEST_F(SzLoggingNativeTest, TestExceptionsInCallbackDoNotCrossFfi) {
     auto calls = std::make_shared<std::atomic<int>>(0);
-    auto registration = Logging().RegisterCallback(
+    auto registration = SzLogging::RegisterCallback(
         SzLogLevel::Error, [calls](const SzLogRecord&) {
             if (++*calls == 1) {
                 throw std::runtime_error("callback exception (expected)");
@@ -798,9 +795,9 @@ TEST_F(SzCoreLoggingTest, TestExceptionsInCallbackDoNotCrossFfi) {
     EXPECT_EQ(calls->load(), 2);
 }
 
-// ---- engine lifecycle (the 4.5.0 usage rule) ----
+// ---- engine lifecycle: logging alongside a running environment ----
 
-class SzCoreLoggingEngineTest : public senzing::sdk::test::SzTestRepo {
+class SzLoggingEngineTest : public senzing::sdk::test::SzTestRepo {
 protected:
     void SetUp() override {
         SzTestRepo::SetUp();
@@ -812,39 +809,47 @@ protected:
     }
 };
 
-/// GetLogging() is the process-wide instance before init, while the
-/// environment runs and after Destroy(); registrations outlive Destroy(). On v5,
-/// Build() runs the native init, so "before init" is Logging() before Build().
-TEST_F(SzCoreLoggingEngineTest, TestGetLoggingBeforeInitAndAfterDestroy) {
-    SzLogging& before = Logging();  // no native init needed
-    before.SetDefaultLogLevel(SzLogLevel::Warn);
-    EXPECT_EQ(before.GetEffectiveLogLevel(), SzLogLevel::Warn);
+/// Logging is independent of the environment: it works with no environment at
+/// all, before Build() (which runs the native init on v5), while the
+/// environment runs, after Destroy() and after the environment object is gone.
+/// Registrations outlive Destroy() and the environment object.
+TEST_F(SzLoggingEngineTest, TestLoggingIndependentOfEnvironment) {
+    SzLogging::SetDefaultLogLevel(SzLogLevel::Warn);  // no environment exists
+    EXPECT_EQ(SzLogging::GetEffectiveLogLevel(), SzLogLevel::Warn);
     auto collector = std::make_shared<Collector>();
     auto registration =
-        before.RegisterCallback(SzLogLevel::Error, Into(collector));
+        SzLogging::RegisterCallback(SzLogLevel::Error, Into(collector));
 
     senzing::sdk::test::BootstrapDefaultConfig(settings_, {"TEST"});
     auto env = NewEnvironment("sz-cpp-logging-env");
-    EXPECT_EQ(&env->GetLogging(), &before) << "one process-wide instance";
+    EXPECT_EQ(SzLogging::GetEffectiveLogLevel(), SzLogLevel::Warn)
+        << "the environment uses the logging configured outside it";
+    (void)env->GetEngine();
+    EmitError("env-live");  // a default-output change while the env runs
+    EXPECT_EQ(collector->Messages("env-live").size(), 1U)
+        << "delivered while the environment runs";
     env->Destroy();
 
-    // After Destroy: logging still works, and changing registrations is what
-    // the 4.5.0 usage rule allows.
-    SzLogging& after = env->GetLogging();
-    EXPECT_EQ(&after, &before);
+    // After Destroy: logging still works.
     EmitError("after-destroy");
     EXPECT_EQ(collector->Messages("after-destroy").size(), 1U)
         << "registrations outlive Destroy()";
+
+    // After the environment object is gone: still the same native logger.
+    env.reset();
+    EmitError("after-env-gone");
+    EXPECT_EQ(collector->Messages("after-env-gone").size(), 1U)
+        << "registrations outlive the environment object";
     registration.reset();
-    after.SetDefaultLogLevel(SzLogLevel::Error);
-    EXPECT_EQ(after.GetEffectiveLogLevel(), SzLogLevel::Error);
+    SzLogging::SetDefaultLogLevel(SzLogLevel::Error);
+    EXPECT_EQ(SzLogging::GetEffectiveLogLevel(), SzLogLevel::Error);
 }
 
 /// Register before init, run the engine, destroy, then unregister.
-TEST_F(SzCoreLoggingEngineTest, TestEngineMessagesAcrossInitAndDestroy) {
+TEST_F(SzLoggingEngineTest, TestEngineMessagesAcrossInitAndDestroy) {
     auto collector = std::make_shared<Collector>();
     auto registration =
-        Logging().RegisterCallback(SzLogLevel::Trace, Into(collector));
+        SzLogging::RegisterCallback(SzLogLevel::Trace, Into(collector));
     senzing::sdk::test::BootstrapDefaultConfig(settings_, {"TEST"});
     auto env = NewEnvironment("sz-cpp-logging-engine");
     SzEngine& engine = env->GetEngine();
@@ -852,7 +857,7 @@ TEST_F(SzCoreLoggingEngineTest, TestEngineMessagesAcrossInitAndDestroy) {
         "TEST", "LOGGING_1",
         R"({"NAME_FULL": "Robert Smith", "EMAIL_ADDRESS": "bsmith@example.com"})");
     env->Destroy();
-    registration.reset();  // after Destroy: nothing else logs
+    registration.reset();
 
     const auto entries = collector->Take();
     std::cerr << "captured " << entries.size() << " engine records at TRACE\n";
@@ -865,12 +870,12 @@ TEST_F(SzCoreLoggingEngineTest, TestEngineMessagesAcrossInitAndDestroy) {
 /// Concurrent delivery to a registration that stays in place (valid on
 /// 4.5.0): register before init, log from several engine threads, destroy,
 /// then unregister.
-TEST_F(SzCoreLoggingEngineTest, TestConcurrentDeliveryToStableRegistration) {
+TEST_F(SzLoggingEngineTest, TestConcurrentDeliveryToStableRegistration) {
     constexpr int kThreads = 4;
     constexpr int kRecords = 25;
     auto collector = std::make_shared<Collector>();
     auto registration =
-        Logging().RegisterCallback(SzLogLevel::Trace, Into(collector));
+        SzLogging::RegisterCallback(SzLogLevel::Trace, Into(collector));
     senzing::sdk::test::BootstrapDefaultConfig(settings_, {"TEST"});
     auto env = NewEnvironment("sz-cpp-logging-concurrent");
     SzEngine& engine = env->GetEngine();
@@ -911,48 +916,182 @@ TEST_F(SzCoreLoggingEngineTest, TestConcurrentDeliveryToStableRegistration) {
     EXPECT_GT(threads.size(), 1U) << "delivered from several threads";
 }
 
+/// Records, when the callback (the std::function) is freed, whether its
+/// blocked invocation had already exited: 1 = freed before, 2 = freed after.
+struct FreeProbe {
+    FreeProbe(std::shared_ptr<std::atomic<bool>> exitedFlag,
+              std::shared_ptr<std::atomic<int>> freedState)
+        : exited(std::move(exitedFlag)), freed(std::move(freedState)) {}
+    ~FreeProbe() { freed->store(exited->load() ? 2 : 1); }
+    FreeProbe(const FreeProbe&) = delete;
+    FreeProbe& operator=(const FreeProbe&) = delete;
+
+    std::shared_ptr<std::atomic<bool>> exited;
+    std::shared_ptr<std::atomic<int>> freed;
+};
+
+/// What the blocking callback shares with the test.
+struct BlockState {
+    std::atomic<int> calls{0};
+    std::atomic<bool> armed{false};    // block the next invocation
+    std::atomic<bool> entered{false};  // a blocked invocation is running
+    std::mutex mutex;
+    std::condition_variable released;
+    bool open = false;  // the latch (guarded by mutex)
+    std::thread::id mainThread;
+};
+
+/// Destroying a registration outside any callback is safe while an environment
+/// runs and its threads are logging (no ordering requirement with the
+/// environment), and the destructor WAITS for an invocation in flight: one
+/// invocation is blocked on a latch inside the callback on an engine thread
+/// while the main thread destroys the registration; a helper thread releases
+/// the latch after a delay. The destructor must return only after that
+/// invocation exited, and the std::function must be freed after it exited.
+/// The callback is never invoked afterwards. ASan checks for a use-after-free.
+TEST_F(SzLoggingEngineTest, TestDestroyRegistrationWhileEngineLogs) {
+    constexpr int kThreads = 4;
+    constexpr int kRecordsAfterDestroy = 20;
+    constexpr auto kReleaseDelay = std::chrono::milliseconds(200);
+    auto state = std::make_shared<BlockState>();
+    state->mainThread = std::this_thread::get_id();
+    auto exited = std::make_shared<std::atomic<bool>>(false);
+    auto freed = std::make_shared<std::atomic<int>>(0);
+    auto probe = std::make_shared<FreeProbe>(exited, freed);
+    auto registration = SzLogging::RegisterCallback(
+        SzLogLevel::Trace, [state, exited, probe](const SzLogRecord&) {
+            state->calls.fetch_add(1);
+            if (std::this_thread::get_id() == state->mainThread ||
+                !state->armed.exchange(false)) {
+                return;
+            }
+            state->entered.store(true);
+            std::unique_lock<std::mutex> lock(state->mutex);
+            state->released.wait(lock, [&state] { return state->open; });
+            exited->store(true);
+        });
+    probe.reset();  // the callback now holds the only reference
+    senzing::sdk::test::BootstrapDefaultConfig(settings_, {"TEST"});
+    auto env = NewEnvironment("sz-cpp-logging-destroy-live");
+    SzEngine& engine = env->GetEngine();
+
+    // Workers add records until told to stop, so the registration is
+    // destroyed while they are logging.
+    std::atomic<bool> stop{false};
+    std::atomic<int> added{0};
+    std::atomic<int> failures{0};
+    std::vector<std::thread> workers;
+    for (int t = 0; t < kThreads; ++t) {
+        workers.emplace_back([&engine, &stop, &added, &failures, t] {
+            for (int i = 0; !stop.load(); ++i) {
+                const std::string id =
+                    "LIVE_" + std::to_string(t) + "_" + std::to_string(i);
+                const std::string json = R"({"NAME_FULL": "Robert Smith )" +
+                                         std::to_string(t) + " " +
+                                         std::to_string(i) + R"("})";
+                try {
+                    engine.AddRecord("TEST", id, json);
+                    ++added;
+                } catch (const SzException&) {
+                    ++failures;
+                    return;
+                }
+            }
+        });
+    }
+    // Block one invocation from the workers' own logging.
+    while (added.load() < kThreads && failures.load() == 0) {
+        std::this_thread::yield();
+    }
+    state->armed.store(true);
+    while (!state->entered.load() && failures.load() == 0) {
+        std::this_thread::yield();
+    }
+    ASSERT_TRUE(state->entered.load()) << "no invocation was blocked";
+
+    std::thread releaser([&state, kReleaseDelay] {
+        std::this_thread::sleep_for(kReleaseDelay);
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            state->open = true;
+        }
+        state->released.notify_all();
+    });
+    const auto before = std::chrono::steady_clock::now();
+    registration.reset();  // outside any callback, one invocation in flight
+    const auto waited = std::chrono::steady_clock::now() - before;
+    EXPECT_TRUE(exited->load())
+        << "the destructor returned while the invocation was still running";
+    EXPECT_EQ(freed->load(), 2)
+        << "the std::function must be freed after the invocation exited "
+           "(0 = not freed, 1 = freed before it exited)";
+    EXPECT_GE(waited, kReleaseDelay / 2) << "the destructor did not wait";
+    releaser.join();
+    const int atDestroy = state->calls.load();
+
+    const int addedAtDestroy = added.load();
+    while (added.load() < addedAtDestroy + kRecordsAfterDestroy &&
+           failures.load() == 0) {
+        std::this_thread::yield();
+    }
+    stop.store(true);
+    for (auto& worker : workers) {
+        worker.join();
+    }
+    env->Destroy();
+
+    EXPECT_EQ(failures.load(), 0);
+    EXPECT_EQ(state->calls.load(), atDestroy)
+        << "never invoked after destruction";
+    std::cerr
+        << "destructor waited "
+        << std::chrono::duration_cast<std::chrono::milliseconds>(waited).count()
+        << " ms; " << added.load() - addedAtDestroy
+        << " records added after destruction\n";
+}
+
 /// SetDefaultLogLevel before the first initialization is user configuration:
 /// every later component initialization keeps it (init would otherwise apply
 /// ERROR).
-TEST_F(SzCoreLoggingEngineTest, TestDefaultLevelSetBeforeInitSurvivesInit) {
-    Logging().SetDefaultLogLevel(SzLogLevel::Warn);
+TEST_F(SzLoggingEngineTest, TestDefaultLevelSetBeforeInitSurvivesInit) {
+    SzLogging::SetDefaultLogLevel(SzLogLevel::Warn);
     senzing::sdk::test::BootstrapDefaultConfig(settings_, {"TEST"});
-    EXPECT_EQ(Logging().GetEffectiveLogLevel(), SzLogLevel::Warn)
+    EXPECT_EQ(SzLogging::GetEffectiveLogLevel(), SzLogLevel::Warn)
         << "kept through the config manager's init";
     auto env = SzCoreEnvironment::NewBuilder()
                    .InstanceName("sz-cpp-logging-user-level")
                    .Settings(settings_)
                    .Build();
     (void)env->GetEngine();
-    EXPECT_EQ(Logging().GetEffectiveLogLevel(), SzLogLevel::Warn)
+    EXPECT_EQ(SzLogging::GetEffectiveLogLevel(), SzLogLevel::Warn)
         << "kept through the environment's init";
     env->Destroy();
-    EXPECT_EQ(Logging().GetEffectiveLogLevel(), SzLogLevel::Warn);
+    EXPECT_EQ(SzLogging::GetEffectiveLogLevel(), SzLogLevel::Warn);
 }
 
 /// Without user configuration, initialization applies ERROR to the default
 /// output (v5 SzEnvironment_init has no verbose flag, GDEV-5157). Needs a
 /// process in which nothing configured logging yet.
-TEST_F(SzCoreLoggingEngineTest, TestInitAppliesErrorWithoutUserConfig) {
+TEST_F(SzLoggingEngineTest, TestInitAppliesErrorWithoutUserConfig) {
     if (g_userConfigured) {
         GTEST_SKIP() << "needs a fresh process (CTest runs each test in its "
                         "own); an earlier test configured logging";
     }
     senzing::sdk::test::BootstrapDefaultConfig(settings_, {"TEST"});
-    EXPECT_EQ(Logging().GetEffectiveLogLevel(), SzLogLevel::Error)
+    EXPECT_EQ(SzLogging::GetEffectiveLogLevel(), SzLogLevel::Error)
         << "config manager init with no user configuration";
     auto env = NewEnvironment("sz-cpp-logging-init-default");
     (void)env->GetEngine();
-    EXPECT_EQ(Logging().GetEffectiveLogLevel(), SzLogLevel::Error)
+    EXPECT_EQ(SzLogging::GetEffectiveLogLevel(), SzLogLevel::Error)
         << "environment init with no user configuration";
     env->Destroy();
 }
 
-/// Registrations survive Reinitialize() (SzEnvironment::GetLogging docs).
-TEST_F(SzCoreLoggingEngineTest, TestRegistrationSurvivesReinitialize) {
+/// Registrations survive Reinitialize().
+TEST_F(SzLoggingEngineTest, TestRegistrationSurvivesReinitialize) {
     auto collector = std::make_shared<Collector>();
     auto registration =
-        Logging().RegisterCallback(SzLogLevel::Trace, Into(collector));
+        SzLogging::RegisterCallback(SzLogLevel::Trace, Into(collector));
     const int64_t first =
         senzing::sdk::test::BootstrapDefaultConfig(settings_, {"TEST"});
     const int64_t second = senzing::sdk::test::BootstrapDefaultConfig(
@@ -964,13 +1103,13 @@ TEST_F(SzCoreLoggingEngineTest, TestRegistrationSurvivesReinitialize) {
 
     env->Reinitialize(first);
     EXPECT_EQ(env->GetActiveConfigID(), first);
-    EXPECT_EQ(Logging().GetEffectiveLogLevel(), SzLogLevel::Trace)
+    EXPECT_EQ(SzLogging::GetEffectiveLogLevel(), SzLogLevel::Trace)
         << "the TRACE registration is still in native's sink list";
     engine.AddRecord("TEST", "REINIT_1",
                      R"({"NAME_FULL": "Robert Smith", "PHONE_NUMBER": "555"})");
     const auto afterReinit = collector->Take();
     env->Destroy();
-    registration.reset();  // after Destroy: nothing else logs
+    registration.reset();
 
     std::cerr << "captured " << afterReinit.size()
               << " records after Reinitialize()\n";
@@ -979,10 +1118,10 @@ TEST_F(SzCoreLoggingEngineTest, TestRegistrationSurvivesReinitialize) {
 
 // ---- need Senzing >= 4.5.1 / 4.6.0 (GDEV-4960): final-shape tests ----
 
-TEST_F(SzCoreLoggingTest, DISABLED_TestThreadLocalScope) {
+TEST_F(SzLoggingNativeTest, DISABLED_TestThreadLocalScope) {
     auto collector = std::make_shared<Collector>();
-    auto registration = Logging().RegisterThreadLocalCallback(SzLogLevel::Error,
-                                                              Into(collector));
+    auto registration = SzLogging::RegisterThreadLocalCallback(
+        SzLogLevel::Error, Into(collector));
     EmitError("tl-mine");
     std::thread([] { EmitError("tl-other"); }).join();
     registration.reset();
@@ -990,8 +1129,8 @@ TEST_F(SzCoreLoggingTest, DISABLED_TestThreadLocalScope) {
     EXPECT_TRUE(collector->Messages("tl-other").empty());
 }
 
-TEST_F(SzCoreLoggingTest, DISABLED_TestCaptureThreadLogs) {
-    auto capture = Logging().CaptureThreadLogs(SzLogLevel::Error);
+TEST_F(SzLoggingNativeTest, DISABLED_TestCaptureThreadLogs) {
+    auto capture = SzLogging::CaptureThreadLogs(SzLogLevel::Error);
     EmitError("capture-mine");
     std::thread([] { EmitError("capture-other"); }).join();
     const auto entries = capture.Finish();
@@ -1005,14 +1144,14 @@ TEST_F(SzCoreLoggingTest, DISABLED_TestCaptureThreadLogs) {
     EXPECT_FALSE(has("capture-other"));
 }
 
-TEST_F(SzCoreLoggingTest,
+TEST_F(SzLoggingNativeTest,
        DISABLED_TestDestroyFromAnotherThreadWhileDelivering) {
     auto freed = std::make_shared<std::atomic<bool>>(false);
     auto calls = std::make_shared<std::atomic<int>>(0);
     std::unique_ptr<SzLogRegistration> registration;
     {
         auto flag = std::make_shared<DropFlag>(freed);
-        registration = Logging().RegisterCallback(
+        registration = SzLogging::RegisterCallback(
             SzLogLevel::Error,
             [keep = std::move(flag), calls](const SzLogRecord&) {
                 ++*calls;
@@ -1044,14 +1183,15 @@ TEST_F(SzCoreLoggingTest,
     }
 }
 
-TEST_F(SzCoreLoggingTest, DISABLED_TestRecordTimestampIsUtcNowAndMatchesJsonl) {
+TEST_F(SzLoggingNativeTest,
+       DISABLED_TestRecordTimestampIsUtcNowAndMatchesJsonl) {
     struct Seen {
         std::optional<std::chrono::system_clock::time_point> timestamp;
         std::optional<uint64_t> threadID;
         std::string message;
     };
     auto seen = std::make_shared<Seen>();
-    auto registration = Logging().RegisterCallback(
+    auto registration = SzLogging::RegisterCallback(
         SzLogCallbackOptions(SzLogLevel::Error).WithFormat(SzLogFormat::Jsonl),
         [seen](const SzLogRecord& r) {
             seen->timestamp = r.Timestamp();

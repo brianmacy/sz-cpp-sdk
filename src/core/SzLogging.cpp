@@ -1,29 +1,38 @@
-// SzCoreLogging.cpp -- native-backed SzLogging over the Senzing 4.5.0
-// libSzLogging C API (libSzLogging.h, exported by libSz).
+// SzLogging.cpp -- the static SzLogging interface, implemented over the
+// Senzing 4.5.0 libSzLogging C API (libSzLogging.h, exported by libSz).
 //
-// Port of the Rust SDK's src/core/logging.rs (sz-rust-sdk v4.5.0). Every method
-// is at most one native call per native concept. There is no SDK registry,
+// Port of the Rust SDK's src/core/logging.rs (sz-rust-sdk v4.5.0). Logging is
+// process-global native state with exactly one implementation, independent of
+// every SzEnvironment, so SzLogging is a static interface: there is no
+// instance, singleton or environment hook. Every function is at most one
+// native call per native concept. There is no SDK registry,
 // dispatch, cache or formatting: each registration passes its own CallbackSlot
 // to native as `user_data`, with detail::OnLogCallback as the entry point.
 //
 // The only SDK-side state is (1) a per-thread callback depth
-// (InsideLogCallback), the minimum needed for soundness on 4.5.0: native
-// neither drains nor tolerates sink changes made from inside a callback, so the
-// SDK must know when a destruction or a sink change happens there; and (2) a
-// never-read list of intentionally leaked slots (ParkLeakedSlot) that keeps
-// them reachable so LeakSanitizer does not report the documented 4.5.0 leaks.
+// (InsideLogCallback): native's unregister does not wait when called from
+// inside a callback, so the SDK must not free a slot there, and this binding
+// refuses sink changes there (SZ-FUTURE); and (2) a never-read list of
+// intentionally leaked slots (ParkLeakedSlot) that keeps them reachable so
+// LeakSanitizer does not report the documented leaks. Both are thread-safe
+// (thread_local; a mutex), so every function may run concurrently, as native
+// allows (libSzLogging.h: "Every function in this API may be called at any
+// time from any thread"). The depth sees only this SDK's callbacks: a
+// registration destroyed inside a FOREIGN callback (raw C, another binding)
+// is freed without native waiting, which the public docs forbid.
 //
 // FFI ownership: native copies nothing it is given except the callback pointer
 // and `user_data`; the CallbackSlot is owned by the SDK and freed only after
 // SzLogging_unregisterCallback returned outside any callback (or deliberately
-// leaked). `module`/`message` strings passed to OnLogCallback are native-owned,
-// UTF-8, NUL-terminated and valid only for the call. File paths are passed as
+// leaked: inside an SDK callback, or on -3 during process exit).
+// `module`/`message` strings passed to OnLogCallback are native-owned, UTF-8,
+// NUL-terminated and valid only for the call. File paths are passed as
 // NUL-terminated UTF-8 (std::filesystem::path::u8string(), on every platform,
 // as the Rust SDK does); native copies them.
 //
 // Functionality that needs Senzing >= 4.5.1 / 4.6.0 is stubbed; every stub is
 // marked SZ-FUTURE(<C function>).
-#include "senzing/sdk/core/SzCoreLogging.hpp"
+#include "senzing/sdk/SzLogging.hpp"
 
 #include <atomic>
 #include <cerrno>
@@ -98,23 +107,34 @@ void ParkLeakedSlot(CallbackSlot* slot) noexcept {
     }
 }
 
+/// SzLogging_unregisterCallback's return during process exit (static
+/// destruction): nothing is removed and the callback may still be invoked.
+constexpr int kUnregisterExitInProgress = -3;
+
 /// Unregisters `handle` and frees `slot`, or, inside a callback, deactivates
 /// and leaks it. Called exactly once per accepted registration.
 void ReleaseSlot(void* handle, CallbackSlot* slot) noexcept {
     slot->active.store(false, std::memory_order_release);
     if (InsideLogCallback()) {
-        // 4.5.0: unregistering here rebuilds the sink list native is iterating
-        // on this thread, and the callback may still be running here or on
-        // other threads. Leave the (now inactive) native registration in place
-        // and leak the slot.
+        // The callback may still be running here or on other threads, and this
+        // binding passes native no release hook, so the SDK cannot tell when
+        // the last invocation returns. Leave the (now inactive) native
+        // registration in place and leak the slot.
         // SZ-FUTURE(SzLogging_registerCallbackEx release): unregister, and
         // native releases the slot after its last invocation.
         ParkLeakedSlot(slot);
         return;
     }
-    SzLogging_unregisterCallback(handle);
-    // Nothing can call the callback any more: on 4.5.0 the documented usage
-    // rule guarantees no invocation is in flight.
+    // Outside any callback, a 0 return means the callback is not running on
+    // any thread and is never invoked again, at any point in the environment's
+    // life (libSzLogging.h CALLBACK LIFETIME). Inside a FOREIGN callback (not
+    // detectable here) native returns 0 without waiting; the docs forbid it.
+    // -3 (process exit in progress) leaves it registered, so the slot must
+    // stay valid: leak it.
+    if (SzLogging_unregisterCallback(handle) == kUnregisterExitInProgress) {
+        ParkLeakedSlot(slot);
+        return;
+    }
     delete slot;
 }
 
@@ -344,14 +364,24 @@ void detail::OnLogCallback(
     }
 }
 
-// ---- SzCoreLogging ----
+}  // namespace senzing::sdk::core
 
-SzCoreLogging& SzCoreLogging::GetInstance() {
-    static SzCoreLogging s_instance;
-    return s_instance;
-}
+// ---- SzLogging (static interface, declared in senzing/sdk/SzLogging.hpp) ----
 
-std::unique_ptr<SzLogRegistration> SzCoreLogging::RegisterCallback(
+namespace senzing::sdk {
+
+using core::CallbackSlot;
+using core::NativeFilePath;
+using core::ParkLeakedSlot;
+using core::RefuseInsideCallback;
+using core::RequiresNewerSenzing;
+using core::SzCoreLogRegistration;
+using core::ValidateFormat;
+using core::ValidateLevel;
+using core::ValidateRegistration;
+using core::detail::OnLogCallback;
+
+std::unique_ptr<SzLogRegistration> SzLogging::RegisterCallback(
     const SzLogCallbackOptions& options, SzLogCallback callback) {
     RefuseInsideCallback("registering a log callback");
     ValidateRegistration(options, callback);
@@ -378,7 +408,7 @@ std::unique_ptr<SzLogRegistration> SzCoreLogging::RegisterCallback(
     return registration;
 }
 
-std::unique_ptr<SzLogRegistration> SzCoreLogging::RegisterThreadLocalCallback(
+std::unique_ptr<SzLogRegistration> SzLogging::RegisterThreadLocalCallback(
     const SzLogCallbackOptions& /*options*/, SzLogCallback /*callback*/) {
     // SZ-FUTURE(GDEV-4960 thread-local delivery): 4.5.0's
     // SzLogging_registerThreadLocalCallback accepts the registration but never
@@ -390,8 +420,8 @@ std::unique_ptr<SzLogRegistration> SzCoreLogging::RegisterThreadLocalCallback(
         "GDEV-4960 fix)");
 }
 
-void SzCoreLogging::SetDefaultCallback(const SzLogCallbackOptions& options,
-                                       SzLogCallback callback) {
+void SzLogging::SetDefaultCallback(const SzLogCallbackOptions& options,
+                                   SzLogCallback callback) {
     RefuseInsideCallback("SetDefaultCallback");
     ValidateRegistration(options, callback);
     // Leaked: 4.5.0 has no release hook, and freeing a replaced default
@@ -409,7 +439,7 @@ void SzCoreLogging::SetDefaultCallback(const SzLogCallbackOptions& options,
     }
 }
 
-void SzCoreLogging::SetDefaultOutput(const SzLogOutput& output) {
+void SzLogging::SetDefaultOutput(const SzLogOutput& output) {
     RefuseInsideCallback("SetDefaultOutput");
     switch (output.OutputType()) {
         case SzLogOutputType::Stderr:
@@ -423,9 +453,10 @@ void SzCoreLogging::SetDefaultOutput(const SzLogOutput& output) {
             return;
         case SzLogOutputType::File: {
             const std::string path = NativeFilePath(output);
-            // SZ-FUTURE(int SzLogging_setDefaultOutput): detail::CheckLogStatus
-            // on the result (int from 4.5.1 / 4.6.0 headers). 4.5.0 returns
-            // void; a file that cannot be opened is caught by NativeFilePath.
+            // SZ-FUTURE(int SzLogging_setDefaultOutput): check the result
+            // with core::detail::CheckLogStatus (int from 4.5.1 / 4.6.0
+            // headers). 4.5.0 returns void; a file that cannot be opened is
+            // caught by NativeFilePath.
             SzLogging_setDefaultOutput(SZ_LOG_OUTPUT_FILE, path.c_str());
             return;
         }
@@ -437,43 +468,43 @@ void SzCoreLogging::SetDefaultOutput(const SzLogOutput& output) {
         "SetDefaultCallback to install a callback");
 }
 
-SzLogOutput SzCoreLogging::GetDefaultOutput() {
+SzLogOutput SzLogging::GetDefaultOutput() {
     // SZ-FUTURE(SzLogging_getDefaultOutput)
     throw RequiresNewerSenzing("SzLogging_getDefaultOutput");
 }
 
-void SzCoreLogging::SetDefaultFormat(SzLogFormat format) {
+void SzLogging::SetDefaultFormat(SzLogFormat format) {
     RefuseInsideCallback("SetDefaultFormat");
     ValidateFormat(format);
-    // SZ-FUTURE(int SzLogging_setDefaultFormatter): detail::CheckLogStatus on
-    // the result. The 4.5.1 / 4.6.0 headers return int; 4.5.0 returns void, so
-    // it is ignored.
+    // SZ-FUTURE(int SzLogging_setDefaultFormatter): check the result with
+    // core::detail::CheckLogStatus. The 4.5.1 / 4.6.0 headers return int;
+    // 4.5.0 returns void, so it is ignored.
     SzLogging_setDefaultFormatter(static_cast<int>(format));
 }
 
-SzLogFormat SzCoreLogging::GetDefaultFormat() {
+SzLogFormat SzLogging::GetDefaultFormat() {
     // SZ-FUTURE(SzLogging_getDefaultFormatter)
     throw RequiresNewerSenzing("SzLogging_getDefaultFormatter");
 }
 
-void SzCoreLogging::SetDefaultLogLevel(SzLogLevel level) {
+void SzLogging::SetDefaultLogLevel(SzLogLevel level) {
     ValidateLevel(level);
     // Safe at any time, also inside a callback.
-    // SZ-FUTURE(int SzLogging_setLogLevel): detail::CheckLogStatus on the
+    // SZ-FUTURE(int SzLogging_setLogLevel): core::detail::CheckLogStatus on the
     // result. The 4.5.1 / 4.6.0 headers return int; 4.5.0 returns void, so it
     // is ignored.
     SzLogging_setLogLevel(static_cast<int>(level));
 }
 
-SzLogLevel SzCoreLogging::GetDefaultLogLevel() {
+SzLogLevel SzLogging::GetDefaultLogLevel() {
     // SZ-FUTURE(SzLogging_getDefaultLogLevel)
     throw RequiresNewerSenzing("SzLogging_getDefaultLogLevel");
 }
 
-SzLogLevel SzCoreLogging::GetEffectiveLogLevel() {
+SzLogLevel SzLogging::GetEffectiveLogLevel() {
     // 4.5.0 returns a level; from 4.5.1 / 4.6.0 also -3 during process exit.
-    return detail::LogLevelFromNative(SzLogging_getLogLevel(),
-                                      "SzLogging_getLogLevel");
+    return core::detail::LogLevelFromNative(SzLogging_getLogLevel(),
+                                            "SzLogging_getLogLevel");
 }
 
-}  // namespace senzing::sdk::core
+}  // namespace senzing::sdk

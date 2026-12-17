@@ -183,9 +183,13 @@ oversight.
 
 ## Native logging (`SzLogging`)
 
-`env->GetLogging()` returns the `SzLogging` interface over Senzing's native
-logging (`libSzLogging`, Senzing >= 4.5.0): register callbacks, set the default
-output (stderr, stdout, file, null, or a default callback), format and level.
+`SzLogging` is a static interface over Senzing's native logging
+(`libSzLogging`, Senzing >= 4.5.0): register callbacks, set the default output
+(stderr, stdout, file, null, or a default callback), format and level. Logging
+is process-global native state, independent of every environment: there is no
+logging object to create, keep alive or destroy, it needs no environment
+initialization, and it works before the environment is built and after
+`Destroy()`. The environment uses whatever logging is configured.
 **This API leads the C# SDK** (which has no logging API yet); the design follows
 the Rust SDK v4.5.0 and the names are its C#-style spelling (see
 [`docs/csharp-sdk-api.md`](docs/csharp-sdk-api.md#szlogging--this-api-leads-c-no-c-equivalent-yet)).
@@ -202,51 +206,60 @@ using senzing::sdk::SzLogOutput;
 using senzing::sdk::SzLogRecord;
 using senzing::sdk::SzLogRegistration;
 
-std::unique_ptr<SzLogRegistration> registration;  // declared BEFORE env: destroyed after it
-auto env = senzing::sdk::core::SzCoreEnvironment::NewBuilder()/* ... */.Build();
-SzLogging& logging = env->GetLogging();           // no native init; valid after Destroy()
-logging.SetDefaultOutput(SzLogOutput::Null());    // the callback is the only sink
-registration = logging.RegisterCallback(          // RAII: destroying it unregisters
+SzLogging::SetDefaultOutput(SzLogOutput::Null()); // no environment needed
+auto registration = SzLogging::RegisterCallback(  // RAII: destroying it unregisters
     SzLogLevel::Info,                             // options default to the Bare format
     [](const SzLogRecord& r) {                    // may run concurrently on many threads
         std::cerr << r.Level() << " " << r.Module() << ": " << r << "\n";  // << r: the message
     });
+auto env = senzing::sdk::core::SzCoreEnvironment::NewBuilder()/* ... */.Build();
 auto& engine = env->GetEngine();                  // initialization messages are captured
-// ... use the engine; SetDefaultLogLevel(...) is safe at any time ...
+// ... use the engine; SzLogging::SetDefaultLogLevel(...) is safe at any time ...
+registration.reset();                             // safe at any time, env running or not
 env->Destroy();
-registration.reset();                             // after Destroy: nothing else is logging
-logging.SetDefaultOutput(SzLogOutput::Stderr());
+SzLogging::SetDefaultOutput(SzLogOutput::Stderr()); // also safe at any time
 ```
 
 `SzLogRecord`, `SzLogOutput`, `SzLogCallbackOptions` and `SzLogRegistration`
 expose property-style accessors named like the C# properties they will become
 (`Level()`, `Module()`, `ThreadHash()`, `Message()`, `Timestamp()`, `ThreadID()`,
 `OutputType()`, `Path()`, `IsAppend()`, `MinLevel()`, `Format()`), as
-`SzException::ErrorCode()` does; `SzLogging`'s own `Get*`/`Set*` methods stay
-methods.
+`SzException::ErrorCode()` does; `SzLogging`'s own `Get*`/`Set*` functions
+stay functions (static members: `SzLogging::SetDefaultLogLevel(...)`).
 
 - **All state is native.** Each registration is its own native registration;
   the SDK keeps no registry, dispatcher or formatter.
-- **Senzing 4.5.0 usage rule** (documented, not enforced): change
-  registrations, the default callback, the default output or the default format
-  only while no engine threads run — before the first `GetEngine()` /
-  `GetDiagnostic()` or after `Destroy()`. `SetDefaultLogLevel` /
-  `GetEffectiveLogLevel` are safe at any time.
+- **Concurrency (the v5 native contract)**: every `SzLogging` function may be
+  called at any time, from any thread, also while an environment is running
+  and logging (`libSzLogging.h`: "Every function in this API may be called at
+  any time from any thread"); there is no ordering requirement between
+  logging, registrations and the environment. SDK-side limits: sink changes
+  from inside an SDK callback throw (below); destroy a registration outside
+  any native log callback (below); `SetDefaultCallback` with a non-Legacy
+  format is two native calls, so a concurrent default-output/format change can
+  land between them; one `SzLogRegistration` object is not synchronized.
 - **Callbacks** run synchronously on the logging thread: keep them fast, never
   call back into the engine, and note that exceptions they throw are caught and
-  discarded at the native boundary. Sink changes from inside a callback throw
-  `SzConfigurationException` on 4.5.0.
+  discarded at the native boundary. Registering, setting the default callback
+  and changing the default output or format from inside an SDK callback throw
+  `SzConfigurationException` (not supported there by this binding yet).
 - **File output** (`SzLogOutput::File(path)`) is pre-opened by the SDK (creating
   missing parent directories) and throws `SzBadInputException` naming the path if
   it cannot be opened. 4.5.0 flushes it only when the output is replaced or at
   exit (not at `Destroy()`); `SetDefaultOutput` resets the default format to
   Legacy, so set the format afterwards.
-- **Registration lifetime**: destroy a registration only before the first
-  engine initialization or after `Destroy()` — declare it before the
-  environment (scope exit then destroys the environment first) or call
-  `Destroy()` explicitly. Registrations survive `Reinitialize()`.
-- **Leaks by design on 4.5.0**: a replaced default callback, and a registration
-  destroyed from inside a callback, are leaked (no native release hook yet). A
+- **Registration lifetime**: destroying a registration outside any native log
+  callback unregisters it, waits until native confirms no invocation is in
+  flight, then frees the callback — safe at any time, also while an
+  environment is running, so there is no ordering requirement between
+  registrations and the environment. "Any native log callback" includes ones
+  this SDK did not register (raw C callbacks, other language bindings in the
+  process): there native's unregister does not wait and the SDK cannot detect
+  it, so destroying an SDK registration there is a use-after-free.
+  Registrations survive `Destroy()` and `Reinitialize()`.
+- **Leaks by design**: a replaced default callback, and a registration
+  destroyed from inside a callback, are leaked (this binding passes no native
+  release hook yet). A
   registration leaked inside a callback also stays in native's sink list for
   the rest of the process, keeping the effective level lowered to its level.
 - **Errors**: a negative native level/status maps like the Rust SDK: `-1`/`-2`

@@ -12,6 +12,45 @@ used `4.3.0` for the mirrored C# SDK API version instead.
 
 ## [Unreleased]
 
+### Changed (breaking: Senzing v5)
+
+- **Logging is independent of the environment.** `SzLogging` is now a static
+  interface (a `final` class with only static member functions and deleted
+  constructors) instead of an abstract class reached through
+  `SzEnvironment::GetLogging()`: logging is process-global native state with
+  one implementation (libSzLogging), so there is no logging object to create,
+  keep alive or destroy, and no lifetime or ordering requirement between the
+  logging interface and the environment. The environment uses whatever logging
+  is configured. Method names are unchanged. Removed with no shim:
+  `SzEnvironment::GetLogging()` (and the `SzCoreEnvironment` override),
+  `senzing::sdk::core::SzCoreLogging` and its `GetInstance()` singleton (folded
+  into `SzLogging`, implemented in `src/core/SzLogging.cpp`); `SzEnvironment.hpp`
+  no longer includes `SzLogging.hpp`. Migration:
+  `env->GetLogging().SetDefaultLogLevel(level)` becomes
+  `SzLogging::SetDefaultLogLevel(level)`, and `logging.RegisterCallback(..)`
+  becomes `SzLogging::RegisterCallback(..)`.
+  `SzCoreLoggingTest` / `SzCoreLoggingEngineTest` are renamed
+  `SzLoggingNativeTest` / `SzLoggingEngineTest` (`test/SzLoggingNativeTest.cpp`).
+- **No ordering between logging, registrations and the environment.** The
+  docs now state the v5 native contract (`libSzLogging.h`): every `SzLogging`
+  function may be called at any time from any thread, also while an
+  environment is running and logging. The 4.5.0 usage rule (sink changes only
+  before init or after `Destroy()`) and the "declare the registration before
+  the environment / call `Destroy()` first" rule are dropped from the docs and
+  the example. SDK-side limits stay documented: sink changes inside an SDK
+  callback throw; `SetDefaultCallback` with a non-Legacy format is two native
+  calls; one `SzLogRegistration` object is not synchronized; and a
+  registration must be destroyed outside ANY native log callback (inside a
+  foreign one native does not wait and the SDK cannot tell). Destroying a
+  registration outside a callback waits for invocations in flight, then frees
+  the callback. When native refuses to unregister during process exit (`-3`),
+  the callback is now leaked instead of freed. Destroying a registration inside
+  an SDK callback, and replacing a default callback, still leak the callback
+  (no release hook yet). New test
+  `SzLoggingEngineTest.TestDestroyRegistrationWhileEngineLogs` (blocks an
+  invocation on a latch and checks the destructor waits for it).
+  `docs/native-ffi-contract.md` documents the v5 `int` returns.
+
 ### Removed
 
 - `SzCoreEnvironment::Builder::VerboseLogging` and `SzCoreEnvironment::IsVerboseLogging`
