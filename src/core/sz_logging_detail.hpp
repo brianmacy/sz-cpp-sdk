@@ -158,8 +158,10 @@ bool InsideLogCallback() noexcept;
 /// The process-wide SDK mutex that serializes every SDK call into native that
 /// reads or rebuilds native's sink list (register, unregister,
 /// SetDefaultCallback/Output/Format/LogLevel, GetEffectiveLogLevel): Senzing
-/// 4.5.0 locks its registry only in add/remove, while setLogLevel,
-/// setDefaultCallback and setDefaultFormatter touch the same vector unlocked.
+/// 4.5.0 locks its registry only in add/remove, while setDefaultCallback and
+/// SzLogging_setDefaultOutput replace sinks[0] and setDefaultFormatter its
+/// formatter with no lock (setLogLevel and getLogLevel only read the list and
+/// atomic levels, serialized so they never interleave with those writers).
 /// Recursive on purpose: native may log synchronously into a callback on the
 /// thread that holds it, and that callback may call SetDefaultLogLevel or
 /// GetEffectiveLogLevel (allowed inside callbacks); those re-enter it on the

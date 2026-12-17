@@ -240,14 +240,23 @@ stay functions (static members: `SzLogging::SetDefaultLogLevel(...)`).
 - **Callbacks** run synchronously on the logging thread: keep them fast, never
   call back into the engine, and note that exceptions they throw are caught and
   discarded at the native boundary. Sink changes from inside a callback throw
-  `SzConfigurationException` on 4.5.0.
-- **File output** (`SzLogOutput::File(path)`) is pre-opened by the SDK (creating
-  missing parent directories) and throws `SzBadInputException` naming the path if
-  it cannot be opened. 4.5.0 flushes it only when the output is replaced or at
+  `SzConfigurationException` on 4.5.0. Do not call `SzLogging` while holding a
+  lock your callback also takes: on a native failure path native logs
+  synchronously into callbacks during the locked call, which then deadlocks.
+- **Default callback format on 4.5.0**: with more than one logging thread, give
+  a default callback (`SetDefaultCallback`) the Bare, Legacy or JSONL format,
+  not Default: native formats it without a lock and the Default formatter's
+  cached timestamp races. Registered callbacks and the stderr/stdout/file/null
+  outputs are unaffected.
+- **File output** (`SzLogOutput::File(path)`) is pre-opened by the SDK in
+  native's own mode (write, create, truncate; creating missing parent
+  directories) and throws `SzBadInputException` naming the path if it cannot be
+  opened (an append-only file included); the previous output and a default
+  callback are then kept. 4.5.0 flushes it only when the output is replaced or at
   exit (not at `Destroy()`); `SetDefaultOutput` resets the default format to
   Legacy, so set the format afterwards.
 - **Registration lifetime**: destroy a registration only before the first
-  engine initialization or after `Destroy()` — declare it before the
+  initialization of any subsystem or after `Destroy()` — declare it before the
   environment (scope exit then destroys the environment first) or call
   `Destroy()` explicitly. Registrations survive `Reinitialize()`.
 - **Callback lifetime**: native holds a small permanent SDK shell, never the

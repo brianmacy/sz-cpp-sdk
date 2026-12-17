@@ -59,10 +59,12 @@
 //   that call is dropped), but it cannot make native's unlocked sink list safe.
 //   The full concurrency guarantees need the GDEV-4960 native fix.
 //   SetDefaultLogLevel and GetEffectiveLogLevel are safe at any time, also
-//   while logging threads run: they do not rebuild the list, and the SDK
-//   serializes them (and every other SzLogging call that reaches native's sink
-//   list) under one process-wide mutex, because 4.5.0 updates the list unlocked
-//   in setLogLevel, setDefaultCallback and setDefaultFormatter.
+//   while logging threads run: they only read the list and set atomic levels.
+//   The SDK still serializes them, and every other SzLogging call that reaches
+//   native's sink list, under one process-wide mutex, because 4.5.0 locks only
+//   register/unregister: setDefaultCallback and SzLogging_setDefaultOutput
+//   replace the default sink (sinks[0]) and setDefaultFormatter its formatter
+//   with no lock.
 //
 // VerboseLogging AND ENGINE INITIALIZATION
 //   Each component initialization (Sz_init and the other *_init calls)
@@ -91,6 +93,17 @@
 //     and GetEffectiveLogLevel are allowed.
 //   - An exception thrown by a callback is caught at the native boundary and
 //     discarded; it never propagates into native code.
+//   - Do not call SzLogging while holding a lock your callback also takes.
+//     SzLogging calls hold the SDK's logging mutex, and on a native failure
+//     path native logs synchronously into callbacks on the calling thread: a
+//     callback that then waits for your lock deadlocks against you.
+//   - Senzing 4.5.0: a DEFAULT callback (SetDefaultCallback) in the Default
+//     format races when more than one thread logs. Native's default callback
+//     sink takes no lock, and the Default format's formatter rewrites a cached
+//     timestamp per record (torn timestamps; formally undefined behavior). Use
+//     Bare, Legacy or JSONL for a default callback then. Registered callbacks
+//     (any format, including Default) and the stderr, stdout, file and null
+//     outputs are not affected.
 //
 // CALLBACK LIFETIME
 //   - Native holds a small permanent SDK shell for each callback, never the
@@ -739,6 +752,11 @@ public:
     /// SetDefaultCallback replaces it; the replaced callback is then
     /// deactivated and destroyed once no invocation runs it.
     ///
+    /// Senzing 4.5.0: when more than one thread logs, use Bare, Legacy or Jsonl
+    /// here, not Default: native formats a default callback's records without
+    /// a lock, and the Default formatter's cached timestamp then races (see
+    /// CALLBACK RULES). Registered callbacks are not affected.
+    ///
     /// Throws SzBadInputException for an empty callback or an out-of-range
     /// level/format; SzConfigurationException when called from inside a log
     /// callback.
@@ -749,11 +767,12 @@ public:
     /// is kept. On Senzing 4.5.0 the default format resets to Legacy, so call
     /// SetDefaultFormat AFTER this.
     ///
-    /// For a file, the SDK first opens the path for append (creating it and any
-    /// missing parent directories, as native does) and throws
+    /// For a file, the SDK first opens the path the way native does (write,
+    /// create, truncate; creating any missing parent directories) and throws
     /// SzBadInputException naming the path if that fails: Senzing 4.5.0 reports
-    /// no status, so this is the only way to report an unusable path. The
-    /// previous output is then kept.
+    /// no status, so this is the only way to report an unusable path (an
+    /// append-only file included). The previous output, and a default callback,
+    /// are then kept.
     ///
     /// When registered callbacks are your only sink, set SzLogOutput::Null() so
     /// messages are not also written to stderr.
@@ -771,6 +790,12 @@ public:
     /// Sets the default output's format (SzLogging_setDefaultFormatter).
     /// Registered callbacks keep their own format. Marks native logging as
     /// user-configured (VerboseLogging no longer changes it).
+    ///
+    /// Senzing 4.5.0: while the default output is a callback
+    /// (SetDefaultCallback) and more than one thread logs, do not set Default
+    /// here: its formatter's cached timestamp races without a lock in that sink
+    /// (see CALLBACK RULES). Bare, Legacy and Jsonl, and the stderr, stdout,
+    /// file and null outputs, are not affected.
     ///
     /// Throws SzBadInputException for an out-of-range format;
     /// SzConfigurationException when called from inside a log callback.

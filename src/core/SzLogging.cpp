@@ -15,8 +15,9 @@
 // nor tolerates sink changes made from inside a callback, so the SDK must know
 // when a destruction or a sink change happens there; (2) one process-wide
 // mutex (detail::NativeSinkMutex) serializing the SDK's sink-touching native
-// calls, because 4.5.0 rebuilds or reads its sink list unlocked in
-// setLogLevel/setDefaultCallback/setDefaultFormatter; (3) the shell of the
+// calls, because 4.5.0 locks only register/unregister while setDefaultCallback
+// and SzLogging_setDefaultOutput replace sinks[0] and setDefaultFormatter its
+// formatter unlocked (setLogLevel only reads the list); (3) the shell of the
 // current default callback, so a replaced one can be released; and (4) a
 // never-read list of the permanent shells (ParkLeakedShell) that keeps them
 // reachable so LeakSanitizer does not report them.
@@ -248,10 +249,14 @@ std::string Utf8Path(const fs::path& path) {
 }
 
 /// Argument validation for a file output on Senzing 4.5.0, whose
-/// SzLogging_setDefaultOutput returns no status: opens `path` for append
-/// (creating it) the way native will, so a file native cannot open is reported
-/// as SzBadInputException instead of an ERROR on the previous output. Missing
-/// parent directories are created first, as native (spdlog) does.
+/// SzLogging_setDefaultOutput returns no status: opens `path` in native's own
+/// mode -- write, create, truncate ("wb", as 4.5.0's
+/// basic_file_sink_mt(path, true) does first) -- so a file native cannot open
+/// is reported as SzBadInputException BEFORE the default output (and a default
+/// callback) is touched, instead of an ERROR on the previous output. An
+/// append-only file (macOS UF_APPEND, Linux chattr +a) therefore fails here as
+/// it fails in native. Truncating is harmless: native truncates anyway.
+/// Missing parent directories are created first, as native (spdlog) does.
 // SZ-FUTURE(int SzLogging_setDefaultOutput): remove once the status return
 // lands (-2: the output could not be opened).
 void CheckLogFileWritable(const fs::path& path) {
@@ -269,9 +274,9 @@ void CheckLogFileWritable(const fs::path& path) {
     // Opens the file `path` names, in the platform's native path encoding (as
     // the Rust SDK's OpenOptions does); native gets the same path as UTF-8.
 #ifdef _WIN32
-    std::FILE* file = ::_wfopen(path.c_str(), L"a");
+    std::FILE* file = ::_wfopen(path.c_str(), L"wb");
 #else
-    std::FILE* file = std::fopen(path.c_str(), "a");
+    std::FILE* file = std::fopen(path.c_str(), "wb");
 #endif
     if (file == nullptr) {
         throw cannotOpen(std::error_code(errno, std::generic_category()));
@@ -526,10 +531,11 @@ SzLogFormat SzLogging::GetDefaultFormat() {
 
 void SzLogging::SetDefaultLogLevel(SzLogLevel level) {
     ValidateLevel(level);
-    // Safe at any time, also inside a callback: 4.5.0 reads the sink list
-    // unlocked here, so the SDK mutex serializes it against the SDK's other
-    // sink calls (re-entered, not deadlocked, when native logs into a callback
-    // on the thread that holds it).
+    // Safe at any time, also inside a callback: 4.5.0 only reads the sink list
+    // here and sets atomic levels; the SDK mutex keeps that read from
+    // interleaving with the SDK's own sink writers (re-entered, not
+    // deadlocked, when native logs into a callback on the thread that holds
+    // it).
     // SZ-FUTURE(int SzLogging_setLogLevel): core::detail::CheckLogStatus on the
     // result. The 4.5.1 / 4.6.0 headers return int; 4.5.0 returns void, so it
     // is ignored.

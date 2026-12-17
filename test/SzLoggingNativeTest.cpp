@@ -21,8 +21,13 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
 
+#ifdef __APPLE__
+#include <sys/stat.h>  // chflags, UF_APPEND
+#endif
+
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -451,6 +456,54 @@ TEST_F(SzLoggingNativeTest, TestDefaultOutputDirectoryPathIsBadInput) {
         EXPECT_NE(std::string{e.what()}.find("a-directory"), std::string::npos)
             << e.what();
     }
+}
+
+/// An append-only file passes an append-mode check, but native opens with
+/// truncate and fails, keeping the previous output. The SDK's check uses
+/// native's mode, so it throws BEFORE the default callback is released, and
+/// the default callback keeps receiving records. macOS only (UF_APPEND is
+/// settable by the file's owner; Linux chattr +a needs CAP_LINUX_IMMUTABLE).
+TEST_F(SzLoggingNativeTest, TestDefaultOutputAppendOnlyFileKeepsDefault) {
+#ifdef __APPLE__
+    /// Sets UF_APPEND on `path`; clears it on every path out of the test.
+    class AppendOnlyGuard {
+    public:
+        explicit AppendOnlyGuard(fs::path file) : path_(std::move(file)) {
+            std::ofstream{path_}.flush();
+            set_ = ::chflags(path_.c_str(), UF_APPEND) == 0;
+        }
+        ~AppendOnlyGuard() {
+            ::chflags(path_.c_str(), 0);
+            std::error_code ec;
+            fs::remove(path_, ec);
+        }
+        AppendOnlyGuard(const AppendOnlyGuard&) = delete;
+        AppendOnlyGuard& operator=(const AppendOnlyGuard&) = delete;
+        [[nodiscard]] bool IsSet() const { return set_; }
+
+    private:
+        fs::path path_;
+        bool set_{false};
+    };
+    auto collector = std::make_shared<Collector>();
+    SzLogging::SetDefaultCallback(SzLogLevel::Error, Into(collector));
+    const fs::path path = ScratchDir() / "append-only.log";
+    const AppendOnlyGuard guard(path);
+    ASSERT_TRUE(guard.IsSet()) << "chflags(UF_APPEND) failed: " << errno;
+    try {
+        SzLogging::SetDefaultOutput(SzLogOutput::File(path));
+        ADD_FAILURE() << "expected SzBadInputException";
+    } catch (const SzBadInputException& e) {
+        EXPECT_NE(std::string{e.what()}.find("append-only.log"),
+                  std::string::npos)
+            << "names the path: " << e.what();
+    }
+    EmitError("append-only-kept");
+    EXPECT_EQ(collector->Messages("append-only-kept").size(), 1U)
+        << "the default callback is still the default and still called";
+#else
+    GTEST_SKIP() << "needs macOS chflags(UF_APPEND)";
+#endif
 }
 
 TEST_F(SzLoggingNativeTest, TestDefaultOutputFileNonAsciiPath) {
