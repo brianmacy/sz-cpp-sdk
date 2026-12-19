@@ -22,10 +22,13 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <memory>
 #include <nlohmann/json.hpp>
+#include <optional>
+#include <ostream>
 #include <set>
 #include <string>
 #include <thread>
@@ -132,6 +135,39 @@ struct InfoTracker {
     }
 };
 
+constexpr int kMaxRetries = 3;
+constexpr const char* kFailedRedoFile = "failed_redo.jsonl";
+
+/// Processes one redo record. GetRedoRecord has already removed it from the
+/// queue, so it must never be silently dropped: a retryable error is retried
+/// with bounded backoff (200 ms, 400 ms, 800 ms), and a record that still
+/// fails, or is rejected as bad input, is appended to `failed` (one JSON per
+/// line) so it can be replayed. Unrecoverable errors propagate and stop the
+/// service. Returns the response, or std::nullopt when the record was set
+/// aside.
+std::optional<std::string> ProcessRedoWithRetry(senzing::sdk::SzEngine& engine,
+                                                const std::string& redo,
+                                                senzing::sdk::SzFlags flags,
+                                                std::ostream& failed) {
+    for (int attempt = 0;; ++attempt) {
+        try {
+            return engine.ProcessRedoRecord(redo, flags);
+        } catch (const senzing::sdk::SzRetryableException& e) {
+            if (attempt < kMaxRetries) {
+                std::this_thread::sleep_for(
+                    std::chrono::milliseconds{100 << (attempt + 1)});
+                continue;
+            }
+            std::cerr << "Redo still failing after " << kMaxRetries
+                      << " retries, set aside: " << e.what() << "\n";
+        } catch (const senzing::sdk::SzBadInputException& e) {
+            std::cerr << "Redo record rejected, set aside: " << e.what() << "\n";
+        }
+        failed << redo << "\n";
+        return std::nullopt;
+    }
+}
+
 /// Records that share names, addresses and phones: loading them queues redo.
 void LoadSampleRecords(senzing::sdk::SzEngine& engine) {
     const std::array<std::pair<const char*, const char*>, 8> records{{
@@ -170,6 +206,7 @@ int main() {
                   << kMaxRuntime.count() << " s (Ctrl+C stops)\n";
         const auto start = std::chrono::steady_clock::now();
         InfoTracker tracker;
+        std::ofstream failed{kFailedRedoFile, std::ios::app};
         while (gStopRequested == 0 &&
                std::chrono::steady_clock::now() - start < kMaxRuntime) {
             const std::string redo = engine.GetRedoRecord();
@@ -177,19 +214,25 @@ int main() {
                 std::this_thread::sleep_for(kPollInterval);
                 continue;
             }
+            const auto info = ProcessRedoWithRetry(
+                engine, redo, senzing::sdk::SzWithInfo, failed);
+            if (!info) {
+                ++tracker.errors;
+                continue;
+            }
+            ++tracker.processed;
+            // The redo is already applied; an unexpected info shape must not
+            // stop the service, only skip this record's statistics.
             try {
-                tracker.Add(
-                    engine.ProcessRedoRecord(redo, senzing::sdk::SzWithInfo));
-                ++tracker.processed;
-            } catch (const senzing::sdk::SzRetryableException& e) {
-                ++tracker
-                      .errors;  // a production service would requeue or retry
-                std::cerr << "Retryable redo error: " << e.what() << "\n";
+                tracker.Add(*info);
+            } catch (const nlohmann::json::exception& e) {
+                std::cerr << "Could not read the redo info: " << e.what() << "\n";
             }
         }
 
         std::cout << "\nRedo records processed: " << tracker.processed << "\n"
-                  << "Errors: " << tracker.errors << "\n"
+                  << "Errors (set aside in " << kFailedRedoFile
+                  << "): " << tracker.errors << "\n"
                   << "Distinct entities affected: "
                   << tracker.affectedEntities.size() << "\n";
         for (const auto& [dataSource, count] : tracker.byDataSource) {

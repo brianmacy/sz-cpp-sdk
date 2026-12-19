@@ -207,6 +207,20 @@ int main() {
 
         const auto start = std::chrono::steady_clock::now();
         std::vector<std::thread> workers;
+        // Joins every worker on ANY exit from this scope. Destroying a
+        // joinable std::thread calls std::terminate, so without it an
+        // exception on this thread (such as a failed thread start) would abort
+        // the process instead of reaching the catch below.
+        struct JoinGuard {
+            std::vector<std::thread>& threads;
+            ~JoinGuard() {
+                for (auto& thread : threads) {
+                    if (thread.joinable()) {
+                        thread.join();
+                    }
+                }
+            }
+        } joinGuard{workers};
         for (int id = 0; id < kWorkerCount; ++id) {
             workers.emplace_back([&] {
                 // Each worker claims the next unclaimed task until none is
@@ -223,7 +237,7 @@ int main() {
             });
         }
         for (auto& worker : workers) {
-            worker.join();
+            worker.join();  // joinGuard skips threads already joined
         }
         const std::chrono::duration<double> elapsed =
             std::chrono::steady_clock::now() - start;

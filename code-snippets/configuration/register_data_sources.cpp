@@ -1,9 +1,12 @@
 // register_data_sources.cpp -- add data sources to the default configuration.
 //
 // Shows: SzConfigManager::CreateConfig, SzConfig::RegisterDataSource,
-// SzConfig::Export, RegisterConfig + SetDefaultConfigID, then Reinitialize so
-// the running engine can load records for the new data sources. ("TEST" is in
-// the default configuration already; register your own sources like this.)
+// SzConfig::Export, RegisterConfig + ReplaceDefaultConfigID, then Reinitialize
+// so the running engine can load records for the new data sources. ("TEST" is
+// in the default configuration already; register your own sources like this.)
+// ReplaceDefaultConfigID only succeeds if the default is still the one the
+// change was built from, so two processes adding data sources at once cannot
+// silently discard each other's: the loser re-reads the default and retries.
 //
 // Build: part of sz-cpp-sdk (cmake -DSZ_BUILD_SNIPPETS=ON, the default for a
 //        standalone build); links SzCppSdk::sz_cpp_sdk.
@@ -82,6 +85,8 @@ void PrintSzException(const senzing::sdk::SzException& e) {
     std::cerr << ": " << e.what() << "\n";
 }
 
+constexpr int kMaxAttempts = 5;
+
 }  // namespace
 
 int main() {
@@ -89,28 +94,41 @@ int main() {
         const auto env = CreateEnvironment("register_data_sources");
         senzing::sdk::SzConfigManager& configManager = env->GetConfigManager();
 
-        // Start from the current default configuration so nothing in it is
-        // lost (CreateConfig() with no argument starts from the template).
-        const auto config =
-            configManager.CreateConfig(configManager.GetDefaultConfigID());
+        int64_t configID = 0;
+        std::string registry;
+        for (int attempt = 1;; ++attempt) {
+            // Start from the current default configuration so nothing in it
+            // is lost (CreateConfig() with no argument starts from the
+            // template).
+            const int64_t currentDefault = configManager.GetDefaultConfigID();
+            const auto config = configManager.CreateConfig(currentDefault);
+            for (const char* dataSource :
+                 {"CUSTOMERS", "EMPLOYEES", "PARTNERS"}) {
+                config->RegisterDataSource(dataSource);
+            }
 
-        for (const char* dataSource : {"CUSTOMERS", "EMPLOYEES", "PARTNERS"}) {
-            config->RegisterDataSource(dataSource);
-            std::cout << "Registered data source " << dataSource << "\n";
+            // Register the modified configuration, then make it the default
+            // ONLY if the default is still the one it was built from.
+            configID = configManager.RegisterConfig(config->Export(),
+                                                    "Added data sources");
+            try {
+                configManager.ReplaceDefaultConfigID(currentDefault, configID);
+                registry = config->GetDataSourceRegistry();
+                break;
+            } catch (const senzing::sdk::SzReplaceConflictException&) {
+                if (attempt >= kMaxAttempts) {
+                    throw;
+                }
+                std::cout << "The default configuration changed meanwhile;"
+                             " rebuilding from the new one\n";
+            }
         }
-
-        // Register the modified configuration and make it the default.
-        const std::string configDefinition = config->Export();
-        const int64_t configID = configManager.RegisterConfig(
-            configDefinition, "Added data sources");
-        configManager.SetDefaultConfigID(configID);
         std::cout << "Registered configuration " << configID
                   << " and set it as the default\n";
 
         // Adopt it in this running environment.
         env->Reinitialize(configID);
-        std::cout << "Data sources now registered: "
-                  << config->GetDataSourceRegistry() << "\n";
+        std::cout << "Data sources now registered: " << registry << "\n";
     } catch (const senzing::sdk::SzException& e) {
         PrintSzException(e);
         return EXIT_FAILURE;

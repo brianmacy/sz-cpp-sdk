@@ -170,6 +170,23 @@ int main() {
         const auto start = std::chrono::steady_clock::now();
 
         std::vector<std::thread> workers;
+        // Closes the queue and joins every worker on ANY exit from this
+        // scope. Destroying a joinable std::thread calls std::terminate, so
+        // without it an exception on this thread (MakeTask, Push, a failed
+        // thread start) would abort the process instead of reaching the catch
+        // below.
+        struct JoinGuard {
+            TaskQueue& queue;
+            std::vector<std::thread>& threads;
+            ~JoinGuard() {
+                queue.Close();
+                for (auto& thread : threads) {
+                    if (thread.joinable()) {
+                        thread.join();
+                    }
+                }
+            }
+        } joinGuard{queue, workers};
         for (int id = 0; id < kWorkerCount; ++id) {
             workers.emplace_back([&engine, &queue, &loaded, &errors, id] {
                 while (auto task = queue.Pop()) {
@@ -179,7 +196,9 @@ int main() {
                         if (done % kProgressInterval == 0) {
                             std::cout << "Loaded " << done << " records\n";
                         }
-                    } catch (const senzing::sdk::SzException& e) {
+                    } catch (const std::exception& e) {
+                        // std::exception, not only SzException: an exception
+                        // escaping a thread function calls std::terminate.
                         ++errors;
                         std::cerr << "Worker " << id << ": " << task->recordID
                                   << ": " << e.what() << "\n";
@@ -193,7 +212,7 @@ int main() {
         }
         queue.Close();  // no more work: workers exit once the queue drains
         for (auto& worker : workers) {
-            worker.join();
+            worker.join();  // joinGuard skips threads already joined
         }
 
         const std::chrono::duration<double> elapsed =
