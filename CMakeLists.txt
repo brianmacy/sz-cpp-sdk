@@ -28,6 +28,9 @@ option(SZ_CPP_SDK_BUILD_TESTS
 option(SZ_BUILD_EXAMPLES
        "Build the sz_cpp_sdk example programs (ON standalone, OFF when embedded)"
        ${SZ_CPP_SDK_TOP_LEVEL})
+option(SZ_BUILD_SNIPPETS
+       "Build the code-snippets/ programs (ON standalone, OFF when embedded)"
+       ${SZ_CPP_SDK_TOP_LEVEL})
 option(SZ_CPP_SDK_ENABLE_ASAN
        "Build with AddressSanitizer (ON standalone, OFF when embedded)"
        ${SZ_CPP_SDK_TOP_LEVEL})
@@ -175,6 +178,114 @@ if(SZ_BUILD_EXAMPLES)
     endforeach()
 endif()
 
+# ---- nlohmann/json (tests and code snippets only) ----
+# Vendored as a pinned git submodule (third_party/nlohmann_json, tag v3.11.3,
+# MIT) so the build is fully local with no configure-time network fetch. The SDK
+# surface stays JSON-model-free; the test harness uses it for
+# ValidateJsonDataMap-style exact key-set validation (mirroring the C# suite's
+# System.Text.Json usage) and the code snippets use it to read engine responses
+# (as the Rust snippets use serde_json). Header-only target
+# nlohmann_json::nlohmann_json.
+if(SZ_CPP_SDK_BUILD_TESTS OR SZ_BUILD_SNIPPETS)
+    set(JSON_BuildTests OFF CACHE INTERNAL "")  # do not build nlohmann's own test suite
+    if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/nlohmann_json/CMakeLists.txt")
+        message(FATAL_ERROR
+            "third_party/nlohmann_json is empty -- run: git submodule update --init")
+    endif()
+    add_subdirectory(third_party/nlohmann_json EXCLUDE_FROM_ALL)
+endif()
+
+# ---- Code snippets ----
+# Self-contained, single-file programs under code-snippets/<category>/<name>.cpp,
+# one per sz-rust-sdk code snippet (same categories and file stems). Each file
+# stands alone (the Senzing MCP server serves each one as a scaffold), so they
+# share no header. They build to <build>/code-snippets/<category>/<name>.
+# With no SENZING_ENGINE_CONFIGURATION_JSON a snippet uses an in-memory
+# (internal://) repository, so the CTest entries below need no database.
+if(SZ_BUILD_SNIPPETS)
+    set(SZ_SNIPPETS
+        configuration/init_default_config
+        configuration/register_data_sources
+        deleting/delete_records
+        deleting/delete_via_loop
+        error_handling/error_inspection
+        error_handling/retry_with_backoff
+        information/database_demo
+        information/get_license
+        information/get_version
+        initialization/engine_priming
+        initialization/environment_and_hubs
+        initialization/lifecycle_patterns
+        initialization/purge_repository
+        loading/load_records
+        loading/load_via_loop
+        loading/load_via_loop_threadpool
+        logging/log_callback
+        redo/load_with_redo_via_loop
+        redo/redo_continuous
+        redo/redo_continuous_via_futures
+        redo/redo_with_info_continuous
+        searching/search_records
+        searching/search_threadpool
+        searching/why_search
+        stewardship/force_resolve
+        stewardship/force_unresolve)
+    find_package(Threads REQUIRED)
+    if(SZ_CPP_SDK_BUILD_TESTS)
+        enable_testing()
+        # The repository settings the CTest runs use: an in-memory repository
+        # over this build's Senzing install paths.
+        set(SZ_SNIPPET_SETTINGS
+            "{\"PIPELINE\":{\"CONFIGPATH\":\"${SZ_CONFIG_PATH}\",\"RESOURCEPATH\":\"${SZ_RESOURCE_PATH}\",\"SUPPORTPATH\":\"${SZ_SUPPORT_PATH}\"},\"SQL\":{\"CONNECTION\":\"internal://na:na@\"}}")
+        if(APPLE)
+            set(SZ_SNIPPET_LIBPATH "DYLD_LIBRARY_PATH=${SZ_NATIVE_ROOT}/lib")
+        elseif(SZ_CPP_SDK_ENABLE_ASAN)
+            # Linux + ASan: preload the RTLD_DEEPBIND interposer and the ASan
+            # runtime, as for the test binary (rationale in the Tests section).
+            execute_process(
+                COMMAND ${CMAKE_CXX_COMPILER} -print-file-name=libasan.so
+                OUTPUT_VARIABLE SZ_SNIPPET_ASAN_RT
+                OUTPUT_STRIP_TRAILING_WHITESPACE)
+            set(SZ_SNIPPET_LIBPATH
+                "LD_PRELOAD=$<TARGET_FILE:sz_no_deepbind>:${SZ_SNIPPET_ASAN_RT}")
+        else()
+            set(SZ_SNIPPET_LIBPATH "LD_LIBRARY_PATH=${SZ_NATIVE_ROOT}/lib")
+        endif()
+        # Same ASan runtime options the test binary compiles in
+        # (test/sz_asan_default_options.cpp).
+        set(SZ_SNIPPET_ASAN_OPTIONS
+            "ASAN_OPTIONS=alloc_dealloc_mismatch=0:verify_asan_link_order=0")
+    endif()
+    foreach(snippet ${SZ_SNIPPETS})
+        get_filename_component(snippet_dir "${snippet}" DIRECTORY)
+        get_filename_component(snippet_name "${snippet}" NAME)
+        set(snippet_target "sz_snippet_${snippet_name}")
+        add_executable(${snippet_target} "code-snippets/${snippet}.cpp")
+        set_target_properties(${snippet_target} PROPERTIES
+            OUTPUT_NAME "${snippet_name}"
+            RUNTIME_OUTPUT_DIRECTORY
+                "${CMAKE_CURRENT_BINARY_DIR}/code-snippets/${snippet_dir}")
+        target_compile_options(${snippet_target} PRIVATE -Wall -Wextra -Wpedantic)
+        target_link_libraries(${snippet_target} PRIVATE
+            sz_cpp_sdk nlohmann_json::nlohmann_json Threads::Threads)
+        if(SZ_CPP_SDK_BUILD_TESTS)
+            set(snippet_args)
+            if(snippet_name STREQUAL "purge_repository")
+                set(snippet_args --auto-confirm)
+            endif()
+            add_test(NAME "snippet.${snippet_dir}.${snippet_name}"
+                     COMMAND ${snippet_target} ${snippet_args}
+                     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+            set_tests_properties("snippet.${snippet_dir}.${snippet_name}"
+                PROPERTIES
+                    LABELS snippets
+                    TIMEOUT 120
+                    ENVIRONMENT
+                        "SENZING_ENGINE_CONFIGURATION_JSON=${SZ_SNIPPET_SETTINGS};${SZ_SNIPPET_LIBPATH};${SZ_SNIPPET_ASAN_OPTIONS}")
+        endif()
+    endforeach()
+endif()
+
 # ---- Install / export (find_package(SzCppSdk)) ----
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -227,18 +338,6 @@ if(SZ_CPP_SDK_BUILD_TESTS)
     # Do not let gtest install or override our compiler options.
     set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
     FetchContent_MakeAvailable(googletest)
-
-    # nlohmann/json -- vendored as a pinned git submodule (third_party/nlohmann_json,
-    # tag v3.11.3, MIT) so the build is fully local with no configure-time network
-    # fetch. Test-only: the SDK surface stays JSON-model-free; the test harness uses
-    # it for ValidateJsonDataMap-style exact key-set validation (mirroring the C#
-    # suite's System.Text.Json usage). Header-only target nlohmann_json::nlohmann_json.
-    set(JSON_BuildTests OFF CACHE INTERNAL "")  # do not build nlohmann's own test suite
-    if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/nlohmann_json/CMakeLists.txt")
-        message(FATAL_ERROR
-            "third_party/nlohmann_json is empty -- run: git submodule update --init")
-    endif()
-    add_subdirectory(third_party/nlohmann_json EXCLUDE_FROM_ALL)
 
     # dlopen interposer: strips RTLD_DEEPBIND so libSz's SQLite plugin load is
     # compatible with the ASan runtime (see test/sz_no_deepbind.c for the full
