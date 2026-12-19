@@ -186,7 +186,10 @@ endif()
 # System.Text.Json usage) and the code snippets use it to read engine responses
 # (as the Rust snippets use serde_json). Header-only target
 # nlohmann_json::nlohmann_json.
-if(SZ_CPP_SDK_BUILD_TESTS OR SZ_BUILD_SNIPPETS)
+# A parent project that already provides nlohmann_json::nlohmann_json (its own
+# FetchContent or find_package) keeps it: adding ours too would be a
+# duplicate-target configure error.
+if((SZ_CPP_SDK_BUILD_TESTS OR SZ_BUILD_SNIPPETS) AND NOT TARGET nlohmann_json::nlohmann_json)
     set(JSON_BuildTests OFF CACHE INTERNAL "")  # do not build nlohmann's own test suite
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/nlohmann_json/CMakeLists.txt")
         message(FATAL_ERROR

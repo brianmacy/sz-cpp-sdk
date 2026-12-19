@@ -37,6 +37,27 @@ used `4.3.0` for the mirrored C# SDK API version instead.
   records before it searches. `redo/redo_continuous_via_futures` uses
   `std::async` futures.
 
+### Fixed
+
+- **Code snippets that dropped work or could abort.** The three continuous
+  redo snippets retry `SzRetryableException` with bounded backoff and set a
+  redo record that still fails, or is rejected as bad input, aside in
+  `failed_redo.jsonl` instead of dropping it (`GetRedoRecord` has already
+  dequeued it); `redo_with_info_continuous` no longer stops on an unexpected
+  info shape, and the futures variant keeps each record beside its task and
+  makes room before it fetches. `init_default_config` only initializes a
+  repository that has no default configuration, instead of replacing an
+  existing default with the bare template. `register_data_sources` uses
+  `ReplaceDefaultConfigID` and retries on `SzReplaceConflictException`, so
+  concurrent writers cannot discard each other's data sources. The two
+  thread-pool snippets join their workers from an RAII guard (a joinable
+  `std::thread` destroyed during unwinding calls `std::terminate`), and the
+  loader's workers catch `std::exception`. The load snippets write their
+  retry file beside the input instead of in the shared temp directory.
+- **Embedding with an existing nlohmann/json.** The `nlohmann_json` submodule
+  is added only when no `nlohmann_json::nlohmann_json` target exists, so a
+  parent project that provides it can turn on `SZ_BUILD_SNIPPETS`.
+
 ### Changed
 
 - **Breaking: logging is independent of the environment.** `SzLogging` is now

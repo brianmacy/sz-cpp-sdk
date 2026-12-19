@@ -6,8 +6,8 @@
 // GetRedoRecord (an empty string means none is left) and ProcessRedoRecord
 // each one. Pass .jsonl files (one record per line, with DATA_SOURCE and
 // RECORD_ID) to load them; with no argument the snippet loads its own small
-// set of overlapping records. Failed records go to retry-<file>.jsonl in the
-// system temp directory.
+// set of overlapping records. Failed records go to retry-<file>.jsonl beside
+// each input file (the current directory for the built-in records).
 //
 // Build: part of sz-cpp-sdk (cmake -DSZ_BUILD_SNIPPETS=ON, the default for a
 //        standalone build); links SzCppSdk::sz_cpp_sdk and nlohmann/json.
@@ -108,11 +108,16 @@ struct Counters {
     int redone = 0;
 };
 
-/// Loads one JSON-lines stream; failed lines go to a retry file.
+/// The retry file for an input: retry-<stem>.jsonl BESIDE it, not in the
+/// shared temp directory, so two inputs with the same name cannot overwrite
+/// each other's.
+std::filesystem::path RetryPathFor(const std::filesystem::path& input) {
+    return input.parent_path() / ("retry-" + input.stem().string() + ".jsonl");
+}
+
+/// Loads one JSON-lines stream; failed lines go to `retryPath`.
 void LoadStream(senzing::sdk::SzEngine& engine, std::istream& input,
-                const std::string& name, Counters& counters) {
-    const auto retryPath =
-        std::filesystem::temp_directory_path() / ("retry-" + name + ".jsonl");
+                const std::filesystem::path& retryPath, Counters& counters) {
     std::ofstream retryFile;  // opened on the first failure
     std::string line;
     while (std::getline(input, line)) {
@@ -128,7 +133,7 @@ void LoadStream(senzing::sdk::SzEngine& engine, std::istream& input,
             throw;
         } catch (const std::exception& e) {
             ++counters.errors;
-            std::cerr << name << ": " << e.what() << "\n";
+            std::cerr << retryPath.stem().string() << ": " << e.what() << "\n";
             if (!retryFile.is_open()) {
                 retryFile.open(retryPath);
                 std::cout << "Failed records go to " << retryPath.string()
@@ -168,14 +173,12 @@ int main(int argc, char** argv) {
                     continue;
                 }
                 std::cout << "Loading " << argv[i] << "\n";
-                LoadStream(engine, file,
-                           std::filesystem::path{argv[i]}.stem().string(),
-                           counters);
+                LoadStream(engine, file, RetryPathFor(argv[i]), counters);
             }
         } else {
             std::istringstream sample{kSampleRecords};
             std::cout << "Loading the built-in sample records\n";
-            LoadStream(engine, sample, "sample_records", counters);
+            LoadStream(engine, sample, "retry-sample_records.jsonl", counters);
         }
 
         // 2. Redo.

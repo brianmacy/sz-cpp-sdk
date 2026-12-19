@@ -47,14 +47,17 @@ first (see `examples/README.md`). For ASan builds on Linux, use the
 `LD_PRELOAD` recipe in `examples/README.md`; the CTest entries set it up
 themselves.
 
+The three continuous redo snippets stop after a 5-second demo limit
+(`kMaxRuntime`) as well as on Ctrl+C; remove the limit for a real service.
+
 ## Snippets
 
 ### Configuration
 
 | Snippet | What it shows |
 |---|---|
-| `configuration/init_default_config.cpp` | Create a configuration and make it the default with `SetDefaultConfig`, then `Reinitialize`. |
-| `configuration/register_data_sources.cpp` | `RegisterDataSource` on a copy of the default configuration, `RegisterConfig` + `SetDefaultConfigID`, `Reinitialize`. |
+| `configuration/init_default_config.cpp` | Create a configuration and make it the default with `SetDefaultConfig`, then `Reinitialize`. Leaves a repository that already has a default unchanged. |
+| `configuration/register_data_sources.cpp` | `RegisterDataSource` on a copy of the default configuration, `RegisterConfig` + `ReplaceDefaultConfigID` (retried on a concurrent change), `Reinitialize`. |
 
 ### Deleting
 
@@ -106,9 +109,9 @@ themselves.
 | Snippet | What it shows |
 |---|---|
 | `redo/load_with_redo_via_loop.cpp` | Load records, then drain the redo queue with `GetRedoRecord` / `ProcessRedoRecord`. |
-| `redo/redo_continuous.cpp` | A polling redo service loop with graceful Ctrl+C shutdown. |
-| `redo/redo_continuous_via_futures.cpp` | The redo service loop with `ProcessRedoRecord` run concurrently as `std::async` futures. |
-| `redo/redo_with_info_continuous.cpp` | The redo service loop with `SzWithInfo`, reporting the affected entities. |
+| `redo/redo_continuous.cpp` | A polling redo service loop with graceful Ctrl+C shutdown. Retries retryable errors and sets failed redo records aside in `failed_redo.jsonl`. |
+| `redo/redo_continuous_via_futures.cpp` | The redo service loop with `ProcessRedoRecord` run concurrently as `std::async` futures, with the same retry and set-aside handling. |
+| `redo/redo_with_info_continuous.cpp` | The redo service loop with `SzWithInfo`, reporting the affected entities, with the same retry and set-aside handling. |
 
 ### Searching
 

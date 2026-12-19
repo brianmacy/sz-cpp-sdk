@@ -21,8 +21,11 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
+#include <optional>
+#include <ostream>
 #include <string>
 #include <thread>
 #include <utility>
@@ -98,6 +101,39 @@ volatile std::sig_atomic_t gStopRequested = 0;
 
 extern "C" void OnSigint(int /*signal*/) { gStopRequested = 1; }
 
+constexpr int kMaxRetries = 3;
+constexpr const char* kFailedRedoFile = "failed_redo.jsonl";
+
+/// Processes one redo record. GetRedoRecord has already removed it from the
+/// queue, so it must never be silently dropped: a retryable error is retried
+/// with bounded backoff (200 ms, 400 ms, 800 ms), and a record that still
+/// fails, or is rejected as bad input, is appended to `failed` (one JSON per
+/// line) so it can be replayed. Unrecoverable errors propagate and stop the
+/// service. Returns the response, or std::nullopt when the record was set
+/// aside.
+std::optional<std::string> ProcessRedoWithRetry(senzing::sdk::SzEngine& engine,
+                                                const std::string& redo,
+                                                senzing::sdk::SzFlags flags,
+                                                std::ostream& failed) {
+    for (int attempt = 0;; ++attempt) {
+        try {
+            return engine.ProcessRedoRecord(redo, flags);
+        } catch (const senzing::sdk::SzRetryableException& e) {
+            if (attempt < kMaxRetries) {
+                std::this_thread::sleep_for(
+                    std::chrono::milliseconds{100 << (attempt + 1)});
+                continue;
+            }
+            std::cerr << "Redo still failing after " << kMaxRetries
+                      << " retries, set aside: " << e.what() << "\n";
+        } catch (const senzing::sdk::SzBadInputException& e) {
+            std::cerr << "Redo record rejected, set aside: " << e.what() << "\n";
+        }
+        failed << redo << "\n";
+        return std::nullopt;
+    }
+}
+
 /// Records that share names, addresses and phones: loading them queues redo.
 void LoadSampleRecords(senzing::sdk::SzEngine& engine) {
     const std::array<std::pair<const char*, const char*>, 8> records{{
@@ -135,6 +171,7 @@ int main() {
         std::cout << "Processing redo for up to " << kMaxRuntime.count()
                   << " s (Ctrl+C stops)\n";
         const auto start = std::chrono::steady_clock::now();
+        std::ofstream failed{kFailedRedoFile, std::ios::app};
         int processed = 0;
         int errors = 0;
         while (gStopRequested == 0 &&
@@ -147,14 +184,11 @@ int main() {
             if (redo.empty()) {
                 continue;  // another process took it
             }
-            try {
-                engine.ProcessRedoRecord(redo);
-                if (++processed % kStatsInterval == 0) {
-                    std::cout << "Processed " << processed << " redo records\n";
-                }
-            } catch (const senzing::sdk::SzRetryableException& e) {
-                ++errors;  // a production service would requeue or retry
-                std::cerr << "Retryable redo error: " << e.what() << "\n";
+            if (!ProcessRedoWithRetry(engine, redo, senzing::sdk::SzRedoDefaultFlags,
+                                      failed)) {
+                ++errors;
+            } else if (++processed % kStatsInterval == 0) {
+                std::cout << "Processed " << processed << " redo records\n";
             }
         }
 
@@ -164,7 +198,8 @@ int main() {
                                           : "Reached the demo time limit")
                   << " after " << elapsed.count() << " s\n"
                   << "Redo records processed: " << processed << "\n"
-                  << "Errors: " << errors << "\n";
+                  << "Errors (set aside in " << kFailedRedoFile
+                  << "): " << errors << "\n";
     } catch (const senzing::sdk::SzException& e) {
         PrintSzException(e);
         return EXIT_FAILURE;

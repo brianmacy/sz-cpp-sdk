@@ -3,7 +3,10 @@
 //
 // Shows: GetDefaultConfigID, CreateConfig + Export, SetDefaultConfig (which
 // registers the definition and sets it as the default), then Reinitialize so
-// the running environment adopts the new default.
+// the running environment adopts the new default. It only initializes a
+// repository that has NO default configuration yet: replacing an existing
+// default with the bare template would drop every data source registered in
+// it.
 //
 // Build: part of sz-cpp-sdk (cmake -DSZ_BUILD_SNIPPETS=ON, the default for a
 //        standalone build); links SzCppSdk::sz_cpp_sdk.
@@ -54,23 +57,17 @@ std::string GetSettings() {
            supportPath + R"("},"SQL":{"CONNECTION":"internal://na:na@"}})";
 }
 
-/// Builds the environment (one per process) and registers a default
-/// configuration if the repository has none yet (a new repository is empty).
-/// The returned environment calls Destroy() when it goes out of scope.
+/// Builds the environment (one per process). Unlike the other snippets, this
+/// one does NOT register a default configuration during setup: registering
+/// the first default is what this snippet demonstrates. The returned
+/// environment calls Destroy() when it goes out of scope.
 std::unique_ptr<senzing::sdk::core::SzCoreEnvironment> CreateEnvironment(
     const std::string& instanceName) {
-    auto env = senzing::sdk::core::SzCoreEnvironment::NewBuilder()
-                   .InstanceName(instanceName)
-                   .Settings(GetSettings())
-                   .VerboseLogging(false)
-                   .Build();
-    senzing::sdk::SzConfigManager& configManager = env->GetConfigManager();
-    if (configManager.GetDefaultConfigID() == 0) {
-        const auto config = configManager.CreateConfig();
-        configManager.SetDefaultConfigID(configManager.RegisterConfig(
-            config->Export(), "Default configuration"));
-    }
-    return env;
+    return senzing::sdk::core::SzCoreEnvironment::NewBuilder()
+        .InstanceName(instanceName)
+        .Settings(GetSettings())
+        .VerboseLogging(false)
+        .Build();
 }
 
 /// Prints a Senzing exception with its error code.
@@ -94,6 +91,13 @@ int main() {
         const int64_t currentDefault = configManager.GetDefaultConfigID();
         std::cout << "1. Current default configuration ID: " << currentDefault
                   << "\n";
+        if (currentDefault != 0) {
+            // Never overwrite an existing default with the bare template: it
+            // would drop the data sources and settings registered in it.
+            std::cout << "   The repository already has a default configuration;"
+                         " leaving it unchanged.\n";
+            return EXIT_SUCCESS;
+        }
 
         // 2. Create a configuration from the template and export it as JSON.
         const auto config = configManager.CreateConfig();

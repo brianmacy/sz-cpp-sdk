@@ -3,8 +3,9 @@
 //
 // Shows: reading one JSON record per line, taking DATA_SOURCE and RECORD_ID
 // from the record, AddRecord for each, progress reporting, and writing every
-// record that failed to a retry file (retry-<input>.jsonl in the system temp
-// directory) so it can be reloaded later. Pass a .jsonl file to load it;
+// record that failed to a retry file (retry-<input>.jsonl beside the input
+// file, or in the current directory for the generated records) so it can be
+// reloaded later. Pass a .jsonl file to load it;
 // with no argument the snippet loads 50 generated test records.
 //
 // Build: part of sz-cpp-sdk (cmake -DSZ_BUILD_SNIPPETS=ON, the default for a
@@ -128,7 +129,7 @@ int main(int argc, char** argv) {
         const auto env = CreateEnvironment("load_via_loop");
         senzing::sdk::SzEngine& engine = env->GetEngine();
 
-        std::string name = "test_records";
+        std::filesystem::path retryPath = "retry-test_records.jsonl";
         std::ifstream file;
         std::istringstream generated;
         std::istream* input = &generated;
@@ -139,13 +140,15 @@ int main(int argc, char** argv) {
                 return EXIT_FAILURE;
             }
             input = &file;
-            name = std::filesystem::path{argv[1]}.stem().string();
+            // Beside its input, not in the shared temp directory: two inputs
+            // with the same name cannot overwrite each other's retry file.
+            const std::filesystem::path inputPath{argv[1]};
+            retryPath = inputPath.parent_path() /
+                        ("retry-" + inputPath.stem().string() + ".jsonl");
         } else {
             generated.str(GenerateTestRecords());
         }
 
-        const auto retryPath = std::filesystem::temp_directory_path() /
-                               ("retry-" + name + ".jsonl");
         std::ofstream retryFile;  // opened on the first failure
         int success = 0;
         int errors = 0;

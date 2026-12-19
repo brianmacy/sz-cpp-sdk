@@ -22,9 +22,11 @@
 #include <deque>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <future>
 #include <iostream>
 #include <memory>
+#include <ostream>
 #include <string>
 #include <thread>
 #include <utility>
@@ -100,22 +102,62 @@ volatile std::sig_atomic_t gStopRequested = 0;
 
 extern "C" void OnSigint(int /*signal*/) { gStopRequested = 1; }
 
+constexpr int kMaxRetries = 3;
+constexpr const char* kFailedRedoFile = "failed_redo.jsonl";
+
 struct Counters {
     int processed = 0;
     int errors = 0;
 };
 
-/// Waits for the oldest task and records its outcome.
-void CollectOldest(std::deque<std::future<void>>& inFlight,
-                   Counters& counters) {
+/// A redo record and the task processing it. The record is kept beside its
+/// task because GetRedoRecord has already removed it from the queue: if the
+/// task fails, this is the only copy left.
+struct RedoTask {
+    std::string redo;
+    std::future<void> done;
+};
+
+/// Runs on a worker: processes one redo record, retrying SzRetryableException
+/// with bounded backoff (200 ms, 400 ms, 800 ms). A final failure propagates
+/// to CollectOldest through the future.
+void ProcessRedoWithRetry(senzing::sdk::SzEngine& engine,
+                          const std::string& redo) {
+    for (int attempt = 0;; ++attempt) {
+        try {
+            engine.ProcessRedoRecord(redo);
+            return;
+        } catch (const senzing::sdk::SzRetryableException&) {
+            if (attempt >= kMaxRetries) {
+                throw;
+            }
+            std::this_thread::sleep_for(
+                std::chrono::milliseconds{100 << (attempt + 1)});
+        }
+    }
+}
+
+/// Waits for the oldest task and records its outcome. A record that still
+/// fails after its retries, or is rejected as bad input, is appended to
+/// `failed` (one JSON per line) for replay rather than dropped. Unrecoverable
+/// errors propagate and stop the service.
+void CollectOldest(std::deque<RedoTask>& inFlight, Counters& counters,
+                   std::ostream& failed) {
+    RedoTask task = std::move(inFlight.front());
+    inFlight.pop_front();
     try {
-        inFlight.front().get();  // rethrows the task's exception, if any
+        task.done.get();  // rethrows the task's exception, if any
         ++counters.processed;
     } catch (const senzing::sdk::SzRetryableException& e) {
-        ++counters.errors;  // a production service would requeue or retry
-        std::cerr << "Retryable redo error: " << e.what() << "\n";
+        ++counters.errors;
+        failed << task.redo << "\n";
+        std::cerr << "Redo still failing after " << kMaxRetries
+                  << " retries, set aside: " << e.what() << "\n";
+    } catch (const senzing::sdk::SzBadInputException& e) {
+        ++counters.errors;
+        failed << task.redo << "\n";
+        std::cerr << "Redo record rejected, set aside: " << e.what() << "\n";
     }
-    inFlight.pop_front();
 }
 
 /// Records that share names, addresses and phones: loading them queues redo.
@@ -156,28 +198,35 @@ int main() {
                   << " concurrent tasks for up to " << kMaxRuntime.count()
                   << " s (Ctrl+C stops)\n";
         const auto start = std::chrono::steady_clock::now();
-        std::deque<std::future<void>> inFlight;
+        std::deque<RedoTask> inFlight;
         Counters counters;
+        std::ofstream failed{kFailedRedoFile, std::ios::app};
+        // A std::async future waits for its task when destroyed, so every
+        // task finishes before the environment goes away, also when an
+        // unrecoverable error unwinds the loop below.
         while (gStopRequested == 0 &&
                std::chrono::steady_clock::now() - start < kMaxRuntime) {
-            const std::string redo = engine.GetRedoRecord();
+            // Make room BEFORE fetching, so no fetched record is held while
+            // a collected task's error unwinds.
+            if (inFlight.size() >= kMaxInFlight) {
+                CollectOldest(inFlight, counters, failed);
+            }
+            std::string redo = engine.GetRedoRecord();
             if (redo.empty()) {
                 // Nothing waiting: finish what is running, then idle.
                 while (!inFlight.empty()) {
-                    CollectOldest(inFlight, counters);
+                    CollectOldest(inFlight, counters, failed);
                 }
                 std::this_thread::sleep_for(kPollInterval);
                 continue;
             }
-            if (inFlight.size() >= kMaxInFlight) {
-                CollectOldest(inFlight, counters);
-            }
-            inFlight.push_back(std::async(std::launch::async, [&engine, redo] {
-                engine.ProcessRedoRecord(redo);
-            }));
+            auto done = std::async(std::launch::async, [&engine, redo] {
+                ProcessRedoWithRetry(engine, redo);
+            });
+            inFlight.push_back({std::move(redo), std::move(done)});
         }
-        while (!inFlight.empty()) {  // drain before the environment goes away
-            CollectOldest(inFlight, counters);
+        while (!inFlight.empty()) {
+            CollectOldest(inFlight, counters, failed);
         }
 
         const std::chrono::duration<double> elapsed =
@@ -186,7 +235,8 @@ int main() {
                                           : "Reached the demo time limit")
                   << " after " << elapsed.count() << " s\n"
                   << "Redo records processed: " << counters.processed << "\n"
-                  << "Errors: " << counters.errors << "\n";
+                  << "Errors (set aside in " << kFailedRedoFile
+                  << "): " << counters.errors << "\n";
     } catch (const senzing::sdk::SzException& e) {
         PrintSzException(e);
         return EXIT_FAILURE;
