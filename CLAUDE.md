@@ -216,6 +216,11 @@ LD_LIBRARY_PATH=/opt/senzing/er/lib ctest --test-dir build -R <TestName>        
   installed.
 - Examples: `examples/*.cpp` build to `build/sz_*`; run with `SENZING_ENGINE_CONFIGURATION_JSON` set
   and `LD_LIBRARY_PATH=/opt/senzing/er/lib` (see `examples/README.md`).
+- Code snippets: `code-snippets/<category>/<name>.cpp` (CMake `SZ_BUILD_SNIPPETS`) mirror the
+  sz-rust-sdk `code-snippets/` 1:1 (same categories and file stems; the Senzing MCP serves each file
+  alone as a C++ scaffold, so keep that layout). Each file is self-contained: it inlines the same
+  setup block (no shared header) and runs against an in-memory `internal://` repository when
+  `SENZING_ENGINE_CONFIGURATION_JSON` is unset. `ctest -L snippets` runs them all.
 - Consume downstream via `add_subdirectory`/`FetchContent`, or installed `find_package(SzCppSdk)` →
   target `SzCppSdk::sz_cpp_sdk`. CI: `.github/workflows/ci.yml`.
 

@@ -76,12 +76,25 @@ cmake --build build && ctest --test-dir build
 |---|---|---|
 | `SZ_CPP_SDK_BUILD_TESTS` | top-level | Build the GoogleTest suite (fetched via `FetchContent`). |
 | `SZ_BUILD_EXAMPLES` | top-level | Build the example programs under `examples/`. |
+| `SZ_BUILD_SNIPPETS` | top-level | Build the single-file programs under `code-snippets/` (and, with tests on, run each as a CTest labelled `snippets`). |
 | `SZ_CPP_SDK_ENABLE_ASAN` | top-level | Build with AddressSanitizer (dev default). |
 
-The three defaults above are **`ON` for a standalone (top-level) build and `OFF`
+The four defaults above are **`ON` for a standalone (top-level) build and `OFF`
 when the SDK is embedded** via `add_subdirectory`/`FetchContent`, so an embedding
 parent isn't forced to build the test suite (or fetch a second GoogleTest), the
-examples, or ASan. Override any of them explicitly with `-D…=ON/OFF`.
+examples, the code snippets, or ASan. Override any of them explicitly with `-D…=ON/OFF`.
+
+## Code snippets
+
+[`code-snippets/`](code-snippets/README.md) holds 26 small programs, one per
+task (configuration, loading, redo, searching, stewardship, error handling,
+logging, ...), with the same categories and file names as the
+[sz-rust-sdk code snippets](https://github.com/brianmacy/sz-rust-sdk/tree/main/code-snippets).
+Each `.cpp` file stands alone: it builds its own environment and, when
+`SENZING_ENGINE_CONFIGURATION_JSON` is not set, uses an in-memory
+(`internal://`) repository, so it runs with no database setup. They build to
+`build/code-snippets/<category>/<name>`; `ctest --test-dir build -L snippets`
+runs them all.
 
 ## Repository settings
 

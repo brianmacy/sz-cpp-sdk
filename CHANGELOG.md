@@ -12,6 +12,31 @@ used `4.3.0` for the mirrored C# SDK API version instead.
 
 ## [Unreleased]
 
+### Added
+
+- **`code-snippets/`**: 26 self-contained, single-file C++ programs, one for
+  each [sz-rust-sdk](https://github.com/brianmacy/sz-rust-sdk) code snippet,
+  with the same category directories and file stems
+  (`code-snippets/<category>/<name>.cpp`): configuration, deleting, error
+  handling, information, initialization, loading, logging, redo, searching
+  and stewardship. Each file inlines its own setup (settings from
+  `SENZING_ENGINE_CONFIGURATION_JSON`, else an in-memory `internal://`
+  repository over the detected install paths; a default configuration is
+  registered when the repository has none) so it can be read and copied on
+  its own. New CMake option `SZ_BUILD_SNIPPETS` (ON standalone, OFF when
+  embedded) builds them to `<build>/code-snippets/<category>/<name>` and, with
+  the test suite on, registers each as a CTest (label `snippets`) that runs it
+  against an in-memory repository. The snippets read engine responses with
+  nlohmann/json (the existing `third_party/nlohmann_json` submodule, now also
+  configured when only the snippets are built). Where the Rust snippet does
+  not exercise the API it is named for, the C++ snippet does:
+  `stewardship/force_resolve` and `force_unresolve` use `TRUSTED_ID_NUMBER` /
+  `TRUSTED_ID_TYPE` as the official Senzing C# snippets do,
+  `redo/load_with_redo_via_loop` processes the redo the load produced with
+  `GetRedoRecord` / `ProcessRedoRecord`, and `searching/why_search` loads
+  records before it searches. `redo/redo_continuous_via_futures` uses
+  `std::async` futures.
+
 ### Changed
 
 - **Breaking: logging is independent of the environment.** `SzLogging` is now
