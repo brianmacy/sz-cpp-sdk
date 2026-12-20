@@ -12,6 +12,8 @@ used `4.3.0` for the mirrored C# SDK API version instead.
 
 ## [Unreleased]
 
+## [4.5.0-3] - 2026-12-20
+
 ### Added
 
 - **`code-snippets/`**: 26 self-contained, single-file C++ programs, one for
