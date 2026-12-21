@@ -6,12 +6,13 @@
 // EMPIRICAL FINDING (verified via scratchpad probe against libSz 4.4.0):
 //   <Prefix>_getLastException(buf, size) returns the number of bytes copied
 //   INCLUDING the trailing NUL (returnedLen == strlen + 1; buf[returnedLen-1]
-//   == '\0'). We therefore construct the message from the NUL-terminated buffer
-//   directly (std::string(buf)) rather than decoding `returnedLen` raw bytes.
+//   == '\0'). We still bound the read with strnlen over the buffer size so a
+//   missing terminator can never run past the buffer.
 #ifndef SENZING_SDK_CORE_SZ_HELPERS_HPP
 #define SENZING_SDK_CORE_SZ_HELPERS_HPP
 
 #include <cstdint>
+#include <memory>
 #include <string>
 
 #include "native_ffi.hpp"
@@ -37,10 +38,15 @@ void ClearLastException(SzModule module);
 /// and throws. No-op on success.
 void CheckReturnCode(int64_t returnCode, SzModule module);
 
-/// Copies a library-owned heap `response` string into a std::string and frees
-/// it via SzHelper_free. `response` may be null (treated as empty). Use ONLY
-/// for SzPointerResult string responses -- never for config/export handles.
-std::string TakeResponse(char* response);
+/// Owns a library-allocated heap response; frees it with SzHelper_free.
+using SzResponsePtr = std::unique_ptr<char, decltype(&SzHelper_free)>;
+
+/// Takes ownership of a library-owned heap `response` string FIRST (so it is
+/// freed via SzHelper_free on every path, including the error path), then
+/// applies CheckReturnCode(returnCode, module), then copies the response into a
+/// std::string. `response` may be null (treated as empty). Use ONLY for
+/// SzPointerResult string responses -- never for config/export handles.
+std::string TakeResponse(int64_t returnCode, char* response, SzModule module);
 
 }  // namespace senzing::sdk::core
 

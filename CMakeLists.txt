@@ -34,6 +34,23 @@ option(SZ_BUILD_SNIPPETS
 option(SZ_CPP_SDK_ENABLE_ASAN
        "Build with AddressSanitizer (ON standalone, OFF when embedded)"
        ${SZ_CPP_SDK_TOP_LEVEL})
+option(SZ_CPP_SDK_ENABLE_TSAN
+       "Build with ThreadSanitizer (requires SZ_CPP_SDK_ENABLE_ASAN=OFF)" OFF)
+option(SZ_CPP_SDK_ENABLE_UBSAN
+       "Build with UndefinedBehaviorSanitizer (combines with ASan)" OFF)
+if(SZ_CPP_SDK_ENABLE_TSAN AND SZ_CPP_SDK_ENABLE_ASAN)
+    message(FATAL_ERROR
+        "SZ_CPP_SDK_ENABLE_TSAN cannot be combined with SZ_CPP_SDK_ENABLE_ASAN; "
+        "configure with -DSZ_CPP_SDK_ENABLE_ASAN=OFF")
+endif()
+# Linux sanitizer runtimes that intercept dlopen (ASan, TSan) abort on libSz's
+# RTLD_DEEPBIND plugin load; tests then preload the sz_no_deepbind shim.
+if((SZ_CPP_SDK_ENABLE_ASAN OR SZ_CPP_SDK_ENABLE_TSAN)
+   AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(SZ_NEED_NO_DEEPBIND ON)
+else()
+    set(SZ_NEED_NO_DEEPBIND OFF)
+endif()
 
 # ---- Senzing native install locations (overridable) ----
 set(SZ_NATIVE_ROOT "/opt/senzing/er" CACHE PATH "Senzing er install root")
@@ -146,6 +163,16 @@ if(SZ_CPP_SDK_ENABLE_ASAN)
     target_compile_options(sz_cpp_sdk PUBLIC -fsanitize=address -fno-omit-frame-pointer)
     target_link_options(sz_cpp_sdk PUBLIC -fsanitize=address)
 endif()
+if(SZ_CPP_SDK_ENABLE_TSAN)
+    target_compile_options(sz_cpp_sdk PUBLIC -fsanitize=thread -fno-omit-frame-pointer)
+    target_link_options(sz_cpp_sdk PUBLIC -fsanitize=thread)
+endif()
+if(SZ_CPP_SDK_ENABLE_UBSAN)
+    # -fno-sanitize-recover: any undefined behavior aborts, so tests fail on it.
+    target_compile_options(sz_cpp_sdk PUBLIC -fsanitize=undefined
+                           -fno-sanitize-recover=undefined -fno-omit-frame-pointer)
+    target_link_options(sz_cpp_sdk PUBLIC -fsanitize=undefined)
+endif()
 
 add_library(SzCppSdk::sz_cpp_sdk ALIAS sz_cpp_sdk)
 
@@ -251,6 +278,10 @@ if(SZ_BUILD_SNIPPETS)
                 OUTPUT_STRIP_TRAILING_WHITESPACE)
             set(SZ_SNIPPET_LIBPATH
                 "LD_PRELOAD=$<TARGET_FILE:sz_no_deepbind>:${SZ_SNIPPET_ASAN_RT}")
+        elseif(SZ_CPP_SDK_ENABLE_TSAN)
+            # Linux + TSan: the TSan runtime is a normal DT_NEEDED library, so
+            # preloading only the interposer puts it ahead of TSan's dlopen.
+            set(SZ_SNIPPET_LIBPATH "LD_PRELOAD=$<TARGET_FILE:sz_no_deepbind>")
         else()
             set(SZ_SNIPPET_LIBPATH "LD_LIBRARY_PATH=${SZ_NATIVE_ROOT}/lib")
         endif()
@@ -346,7 +377,7 @@ if(SZ_CPP_SDK_BUILD_TESTS)
     # compatible with the ASan runtime (see test/sz_no_deepbind.c for the full
     # rationale). Built WITHOUT ASan (plain C, its own target) and preloaded for
     # the test executable only. Only needed when ASan is enabled.
-    if(SZ_CPP_SDK_ENABLE_ASAN AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if(SZ_NEED_NO_DEEPBIND)
         enable_language(C)
         add_library(sz_no_deepbind SHARED test/sz_no_deepbind.c)
         target_link_libraries(sz_no_deepbind PRIVATE ${CMAKE_DL_LIBS})
@@ -430,6 +461,10 @@ if(SZ_CPP_SDK_BUILD_TESTS)
             OUTPUT_VARIABLE SZ_ASAN_RT
             OUTPUT_STRIP_TRAILING_WHITESPACE)
         set(SZ_TEST_ENV "LD_PRELOAD=$<TARGET_FILE:sz_no_deepbind>:${SZ_ASAN_RT}")
+    elseif(SZ_CPP_SDK_ENABLE_TSAN)
+        # TSan's runtime is a normal DT_NEEDED library: preloading only the
+        # interposer is enough to strip RTLD_DEEPBIND before TSan's dlopen.
+        set(SZ_TEST_ENV "LD_PRELOAD=$<TARGET_FILE:sz_no_deepbind>")
     else()
         set(SZ_TEST_ENV "LD_LIBRARY_PATH=${SZ_NATIVE_ROOT}/lib")
     endif()

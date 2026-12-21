@@ -28,11 +28,14 @@ public C++ analog. Those exceptions are listed here for transparency.
   (`SzFlagUsageGroup`, `GetFlags`/`GetFlagsByName`/`GetNamesByFlag`/`GetGroups`/
   `FlagsToString`/`FlagsToLong`) is fully ported and validated against `szflags.json`.
 
-- **`Execute` / `GetExecutingCount` / `HandleReturnCode` / `CreateSzException` /
-  `DestroyRaceConditions`** (in `SzCoreEnvironmentTest`): exercise the C#-internal
-  `Execute<T>` concurrency machinery and return-code-to-exception helpers. The C++
-  liveness guard is `EnsureActive()` + a mutex; the observable contract
-  (post-destroy calls throw, subsystem caching) is covered by the ported tests.
+- **`Execute` / `GetExecutingCount` / `HandleReturnCode` / `CreateSzException`**
+  (in `SzCoreEnvironmentTest`): exercise the C#-internal `Execute<T>` concurrency
+  machinery and return-code-to-exception helpers. The C++ liveness guard is
+  `AcquireActive()`, a shared lifecycle lock held across each native call that
+  `Destroy()` takes exclusively; the observable contract (post-destroy calls
+  throw, subsystem caching) is covered by the ported tests, and
+  `TestDestroyRaceConditions` is adapted to race native calls against
+  `Destroy()` on several threads.
 
 - **`MockEnvironment.DoExecute` failure injection** (`testFailedExportStringConfig`
   in `SzCoreConfigTest`): depends on overriding the internal `DoExecute<T>`; no

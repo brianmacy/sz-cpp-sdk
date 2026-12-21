@@ -11,10 +11,13 @@
 //                    post-destroy throw (TestGetConfigManager/Diagnostic/Engine/
 //                    Product), TestGetActiveConfigID(+Default), TestReinitialize
 //                    (+Default).
+//   adapted        : TestDestroyRaceConditions -- native calls on several
+//                    threads race Destroy(); each call either completes or
+//                    throws SzEnvironmentDestroyedException (AcquireActive's
+//                    shared lifecycle lock plays the C# executing-count role).
 //   not ported     : TestExecute / TestExecuteFail / TestGetExecutingCount /
-//                    TestExecuteException / TestDestroyRaceConditions (the
-//                    C#-internal Execute<T>/executing-count machinery -- our
-//                    liveness guard is EnsureActive()+mutex, no public Execute)
+//                    TestExecuteException (the C#-internal Execute<T>/
+//                    executing-count machinery -- no public Execute)
 //                    and TestHandleReturnCode / TestCreateSzException (internal
 //                    return-code -> exception helpers; we use SzExceptionMapper).
 //
@@ -25,15 +28,22 @@
 // violation maps C#'s InvalidOperationException to std::logic_error.
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <functional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "abstract_test.hpp"
 #include "senzing/sdk/SzConfig.hpp"
 #include "senzing/sdk/SzConfigManager.hpp"
+#include "senzing/sdk/SzDiagnostic.hpp"
+#include "senzing/sdk/SzEngine.hpp"
 #include "senzing/sdk/SzException.hpp"
+#include "senzing/sdk/SzProduct.hpp"
 #include "senzing/sdk/core/SzCoreEnvironment.hpp"
 
 namespace {
@@ -207,6 +217,95 @@ TEST_F(SzCoreEnvironmentTest, TestGetProduct) {
     EXPECT_EQ(&a, &b) << "GetProduct not returning the same object";
     env->Destroy();
     EXPECT_THROW(a.GetVersion(), SzEnvironmentDestroyedException);
+}
+
+// Outcome of one racing worker: how many native calls completed, and whether it
+// stopped on the expected SzEnvironmentDestroyedException.
+struct RaceResult {
+    int completed{0};
+    bool sawDestroyed{false};
+    std::string unexpected;  // non-empty if anything else was thrown
+};
+
+// Repeats `call` until the environment is destroyed. SzNotFoundException is an
+// expected engine outcome (the error path must free its response too); any
+// other exception is recorded as a failure.
+void RunUntilDestroyed(const std::function<void()>& call,
+                       std::atomic<int>& started, RaceResult& result) {
+    bool counted = false;
+    for (;;) {
+        try {
+            call();
+        } catch (const SzEnvironmentDestroyedException&) {
+            result.sawDestroyed = true;
+            return;
+        } catch (const senzing::sdk::SzNotFoundException&) {
+            // expected for the missing-entity lookup
+        } catch (const std::exception& e) {
+            result.unexpected = e.what();
+            return;
+        }
+        ++result.completed;
+        if (!counted) {
+            counted = true;
+            started.fetch_add(1);
+        }
+    }
+}
+
+// Adapted from C# TestDestroyRaceConditions: native calls running on several
+// threads must never overlap the native teardown in Destroy(). Every worker
+// must stop on SzEnvironmentDestroyedException (never crash, never see any
+// other error), and calls after Destroy() keep failing cleanly.
+TEST_F(SzCoreEnvironmentTest, TestDestroyRaceConditions) {
+    constexpr int kRounds = 5;
+    for (int round = 0; round < kRounds; ++round) {
+        auto env = NewEnvironment("DestroyRace");
+        auto& engine = env->GetEngine();
+        auto& product = env->GetProduct();
+        auto& diagnostic = env->GetDiagnostic();
+        auto& configMgr = env->GetConfigManager();
+
+        const std::vector<std::function<void()>> calls = {
+            [&] { (void)engine.GetStats(); },
+            [&] { (void)engine.GetEntity(int64_t{999999999}); },
+            [&] { (void)product.GetVersion(); },
+            [&] { (void)diagnostic.GetRepositoryInfo(); },
+            [&] { (void)configMgr.GetConfigRegistry(); },
+            [&] { (void)configMgr.GetDefaultConfigID(); },
+        };
+        std::atomic<int> started{0};
+        std::vector<RaceResult> results(calls.size());
+        std::vector<std::thread> workers;
+        workers.reserve(calls.size());
+        for (std::size_t i = 0; i < calls.size(); ++i) {
+            workers.emplace_back(RunUntilDestroyed, std::cref(calls[i]),
+                                 std::ref(started), std::ref(results[i]));
+        }
+        // Destroy only once every worker is calling native in a loop, so the
+        // teardown genuinely races in-flight calls.
+        while (started.load() < static_cast<int>(calls.size())) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        env->Destroy();
+        for (auto& worker : workers) {
+            worker.join();
+        }
+
+        for (std::size_t i = 0; i < results.size(); ++i) {
+            EXPECT_TRUE(results[i].unexpected.empty())
+                << "round " << round << " worker " << i
+                << " threw: " << results[i].unexpected;
+            EXPECT_TRUE(results[i].sawDestroyed)
+                << "round " << round << " worker " << i
+                << " did not stop on SzEnvironmentDestroyedException";
+            EXPECT_GT(results[i].completed, 0);
+        }
+        EXPECT_TRUE(env->IsDestroyed());
+        EXPECT_THROW((void)engine.GetStats(), SzEnvironmentDestroyedException);
+        EXPECT_THROW((void)product.GetVersion(),
+                     SzEnvironmentDestroyedException);
+    }
 }
 
 // Mirrors C# TestGetInstanceName (blank/whitespace -> default).
