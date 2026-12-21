@@ -1,0 +1,10 @@
+# ThreadSanitizer suppressions for the TSan CI job (TSAN_OPTIONS in ci.yml).
+#
+# libSz.so is closed source and not built with -fsanitize=thread, so TSan cannot
+# see the synchronization inside it and reports races on memory that libSz
+# allocates and copies on its own threads (first seen in
+# SzLoggingEngineTest.TestConcurrentDeliveryToStableRegistration and the
+# load_via_loop_threadpool snippet: every racing frame is in libSz). Only
+# reports with a libSz frame are suppressed; races in this SDK's own code,
+# including its lifecycle lock, are still reported.
+race:libSz.so

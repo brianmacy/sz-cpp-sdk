@@ -130,4 +130,8 @@ jobs:
         run: cmake --build build
 
       - name: Test (real engine; CTest applies the sanitizer/LD_PRELOAD wiring)
+        # TSan only: suppress reports inside the uninstrumented libSz.so (see
+        # test/tsan.supp). Ignored by the other sanitizers.
+        env:
+          TSAN_OPTIONS: "suppressions=${{ github.workspace }}/test/tsan.supp halt_on_error=1"
         run: ctest --test-dir build --output-on-failure

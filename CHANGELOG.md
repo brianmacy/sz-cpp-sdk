@@ -21,6 +21,8 @@ used `4.3.0` for the mirrored C# SDK API version instead.
   On Linux the TSan test runs preload the `sz_no_deepbind` shim as the ASan
   runs do. CI runs the real-engine suite three ways: ASan (the existing
   required check, `Build & real-engine tests`), ASan + UBSan, and TSan.
+  The TSan job suppresses reports inside the uninstrumented `libSz.so`
+  (`test/tsan.supp`); races in this SDK's own code are still reported.
 
 ### Fixed
 
