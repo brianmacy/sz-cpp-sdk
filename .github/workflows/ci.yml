@@ -37,15 +37,40 @@ on:
   push:
   pull_request:
 
+# Read-only token: this workflow only checks out and builds.
+permissions:
+  contents: read
+
 jobs:
   build-and-test:
-    name: Build & real-engine tests
+    # The ASan entry keeps the original job name: it is the required status
+    # check in the "main: require green CI" ruleset.
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Build & real-engine tests
+            sanitizer: asan
+            cmake_args: ""
+          # ASan + UBSan: undefined behavior aborts (-fno-sanitize-recover).
+          - name: Real-engine tests (UBSan)
+            sanitizer: ubsan
+            cmake_args: "-DSZ_CPP_SDK_ENABLE_UBSAN=ON"
+          # TSan cannot share a process with ASan.
+          - name: Real-engine tests (TSan)
+            sanitizer: tsan
+            cmake_args: "-DSZ_CPP_SDK_ENABLE_ASAN=OFF -DSZ_CPP_SDK_ENABLE_TSAN=ON"
 
     env:
       SENZING_VERSION: "4.5.0"
       SENZING_ACCEPT_EULA: "I_ACCEPT_THE_SENZING_EULA"
       SENZING_REPO_DEB: "senzingrepo_2.0.1-1_all.deb"
+      # sha256 of SENZING_REPO_DEB (2720 bytes, Last-Modified 2025-10-13; the
+      # S3 ETag matched the download's MD5 when this was pinned). The install
+      # fails if the file changes; re-verify and update both together.
+      SENZING_REPO_DEB_SHA256: "943b7ad249737794dace02a079e69eb0b99473bc1c9700a9c7cb0a8684e9222b"
       SENZING_REPO_URL: "https://senzing-production-apt.s3.amazonaws.com"
       DEBIAN_FRONTEND: noninteractive
       LD_LIBRARY_PATH: /opt/senzing/er/lib
@@ -65,6 +90,7 @@ jobs:
       - name: Configure Senzing apt repository
         run: |
           wget -q "${SENZING_REPO_URL}/${SENZING_REPO_DEB}"
+          echo "${SENZING_REPO_DEB_SHA256}  ${SENZING_REPO_DEB}" | sha256sum --check --strict
           sudo apt-get install -y "./${SENZING_REPO_DEB}"
           sudo apt-get update
 
@@ -91,11 +117,21 @@ jobs:
           test -d /opt/senzing/data
           test -f /opt/senzing/er/resources/schema/szcore-schema-sqlite-create.sql
 
+      # The runner's 32-bit mmap ASLR entropy breaks the TSan runtime
+      # ("unexpected memory mapping"); 28 bits is the value TSan supports.
+      - name: Lower mmap ASLR entropy for TSan
+        if: matrix.sanitizer == 'tsan'
+        run: sudo sysctl -w vm.mmap_rnd_bits=28
+
       - name: Configure (CMake + Ninja, C++20, Debug)
-        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug ${{ matrix.cmake_args }}
 
       - name: Build
         run: cmake --build build
 
-      - name: Test (real engine; CTest applies the ASan/LD_PRELOAD wiring)
+      - name: Test (real engine; CTest applies the sanitizer/LD_PRELOAD wiring)
+        # TSan only: suppress reports inside the uninstrumented libSz.so (see
+        # test/tsan.supp). Ignored by the other sanitizers.
+        env:
+          TSAN_OPTIONS: "suppressions=${{ github.workspace }}/test/tsan.supp halt_on_error=1"
         run: ctest --test-dir build --output-on-failure

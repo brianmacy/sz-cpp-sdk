@@ -1,6 +1,8 @@
 // SzCoreEnvironment.cpp -- native-backed SzEnvironment implementation.
 #include "senzing/sdk/core/SzCoreEnvironment.hpp"
 
+#include <mutex>
+#include <shared_mutex>
 #include <stdexcept>
 #include <utility>
 
@@ -123,6 +125,18 @@ void SzCoreEnvironment::EnsureActive() {
     EnsureActiveLocked();
 }
 
+SzCoreEnvironment::ActiveLock SzCoreEnvironment::AcquireActive() {
+    // Refuse new calls once Destroy() has started, so readers cannot keep
+    // the shared lock held forever and starve it (see destroying_).
+    if (destroying_.load(std::memory_order_acquire)) {
+        throw SzEnvironmentDestroyedException(
+            "The Senzing environment has already been destroyed.");
+    }
+    ActiveLock lock(lifecycle_);
+    EnsureActiveLocked();
+    return lock;
+}
+
 SzCoreEngine& SzCoreEnvironment::EnsureEngine() {
     if (coreEngine_ == nullptr) {
         coreEngine_ = std::make_unique<SzCoreEngine>(*this);
@@ -203,6 +217,13 @@ void SzCoreEnvironment::Reinitialize(int64_t configID) {
 }
 
 void SzCoreEnvironment::Destroy() {
+    // Exclusive lifecycle lock first: waits for every in-flight subsystem
+    // native call (each holds AcquireActive's shared lock) to return, and
+    // blocks new ones, before any native module is torn down.
+    // Mark destroying first so no new call takes the shared lock; then only
+    // the calls already in flight have to drain.
+    destroying_.store(true, std::memory_order_release);
+    std::unique_lock<std::shared_mutex> lifecycle(lifecycle_);
     std::lock_guard<std::mutex> guard(monitor_);
     if (destroyed_) {
         return;
@@ -210,9 +231,9 @@ void SzCoreEnvironment::Destroy() {
     // Tear down the native modules exactly once, but DO NOT reset the owning
     // unique_ptrs: a caller may still hold a reference returned by GetEngine /
     // GetProduct / GetConfigManager / GetDiagnostic. Destroying the C++ objects
-    // here would dangle those references (use-after-free under ASan). Instead we
-    // keep the C++ objects alive for the environment's lifetime and rely on
-    // each subsystem's EnsureActive() guard (see EnsureActive) to throw
+    // here would dangle those references (use-after-free under ASan). Instead
+    // we keep the C++ objects alive for the environment's lifetime and rely on
+    // each subsystem's AcquireActive() guard (see AcquireActive) to throw
     // SzEnvironmentDestroyedException on any subsequent call -- mirroring C#,
     // where the subsystem objects outlive Destroy and Execute's state check
     // fast-fails. The native subsystem Destroy() calls are idempotent, and the

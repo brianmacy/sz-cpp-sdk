@@ -60,6 +60,25 @@ TEST_F(SzCoreEngineWriteTest, TestAddRecord) {
     env->Destroy();
 }
 
+// Error path with an oversized error message: the native last-exception text is
+// read into a fixed 4096-byte buffer, so the SDK must bound the read (strnlen)
+// and still map the code to the right exception without overrunning. An unknown
+// 8 KiB data source code makes the native message long; the call must throw an
+// SzException (not crash) with a message that fits the buffer.
+TEST_F(SzCoreEngineWriteTest, TestOversizedErrorMessageIsBounded) {
+    auto env = NewEnvironment();
+    SzEngine& engine = env->GetEngine();
+    const std::string hugeDataSource(8192, 'X');
+    try {
+        engine.AddRecord(hugeDataSource, "R1", kRecord1);
+        ADD_FAILURE() << "AddRecord with an unknown data source did not throw";
+    } catch (const senzing::sdk::SzException& e) {
+        EXPECT_LT(std::string{e.what()}.size(), 4096U + 64U)
+            << "error message was not bounded by the exception buffer";
+    }
+    env->Destroy();
+}
+
 // Mirrors C# TestGetStats.
 TEST_F(SzCoreEngineWriteTest, TestGetStats) {
     auto env = NewEnvironment();

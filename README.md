@@ -24,7 +24,10 @@ library binds its stable C ABI and presents the C# SDK's object model.
   (`SzCoreEnvironment`, `SzCoreEngine`, ...). `SzCoreEnvironment` is the factory
   and lifecycle owner: it builds via a fluent builder, lazily creates and caches
   one instance of each subsystem (guarded by a mutex), and returns non-owning
-  references that are invalid after `Destroy()`. Headers live under
+  references that are invalid after `Destroy()`. `Destroy()` waits for
+  subsystem calls already running on other threads to return before it tears
+  down the native modules; calls that start after it throw
+  `SzEnvironmentDestroyedException`. Headers live under
   `include/senzing/sdk/core/`.
 
 `SzFlags.hpp` is generated at build time from the installed `szflags.json`, and
@@ -78,8 +81,10 @@ cmake --build build && ctest --test-dir build
 | `SZ_BUILD_EXAMPLES` | top-level | Build the example programs under `examples/`. |
 | `SZ_BUILD_SNIPPETS` | top-level | Build the single-file programs under `code-snippets/` (and, with tests on, run each as a CTest labelled `snippets`). |
 | `SZ_CPP_SDK_ENABLE_ASAN` | top-level | Build with AddressSanitizer (dev default). |
+| `SZ_CPP_SDK_ENABLE_TSAN` | `OFF` | Build with ThreadSanitizer; requires `-DSZ_CPP_SDK_ENABLE_ASAN=OFF`. |
+| `SZ_CPP_SDK_ENABLE_UBSAN` | `OFF` | Build with UndefinedBehaviorSanitizer (any UB aborts); combines with ASan. |
 
-The four defaults above are **`ON` for a standalone (top-level) build and `OFF`
+The four `top-level` defaults above are **`ON` for a standalone (top-level) build and `OFF`
 when the SDK is embedded** via `add_subdirectory`/`FetchContent`, so an embedding
 parent isn't forced to build the test suite (or fetch a second GoogleTest), the
 examples, the code snippets, or ASan. Override any of them explicitly with `-D…=ON/OFF`.
@@ -333,11 +338,19 @@ the `sz_cpp_sdk` target and its codegen directly rather than re-implementing the
 include(FetchContent)
 FetchContent_Declare(
     SzCppSdk
-    GIT_REPOSITORY https://github.com/senzing-garage/sz-cpp-sdk.git
-    GIT_TAG <tag>)
+    GIT_REPOSITORY https://github.com/brianmacy/sz-cpp-sdk.git
+    # v4.5.0-3. Pin a release commit SHA, never a branch: a branch (or a
+    # movable tag) lets whatever is pushed there next into your build.
+    GIT_TAG d27816994c94aced7a0a585c5d1e06d5024e9dc0)
 FetchContent_MakeAvailable(SzCppSdk)
 target_link_libraries(my_app PRIVATE SzCppSdk::sz_cpp_sdk)
 ```
+
+To upgrade, replace the SHA with the commit of a newer release tag (the
+`refs/tags/<tag>^{}` line of
+`git ls-remote https://github.com/brianmacy/sz-cpp-sdk.git 'refs/tags/v*'`;
+release tags are annotated, so the other line is the tag object) and update the
+comment. Never use a branch name such as `main` as the `GIT_TAG`.
 
 ### `find_package` (installed)
 

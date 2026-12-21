@@ -94,22 +94,21 @@ SzCoreConfig::SzCoreConfig(SzCoreEnvironment& env, std::string configDefinition)
     : env_(env), configDefinition_(std::move(configDefinition)) {}
 
 std::string SzCoreConfig::Export() {
-    env_.EnsureActive();
+    const auto active = env_.AcquireActive();
     // Mirrors C#: the export simply returns the backing config definition.
     return configDefinition_;
 }
 
 std::string SzCoreConfig::GetDataSourceRegistry() {
-    env_.EnsureActive();
+    const auto active = env_.AcquireActive();
     ConfigHandleGuard guard(configDefinition_);
     SzConfig_getDataSourceRegistry_result result =
         SzConfig_getDataSourceRegistry_helper(guard.Get());
-    CheckReturnCode(result.returnCode, SzModule::Config);
-    return TakeResponse(result.response);
+    return TakeResponse(result.returnCode, result.response, SzModule::Config);
 }
 
 std::string SzCoreConfig::RegisterDataSource(const std::string& dataSourceCode) {
-    env_.EnsureActive();
+    const auto active = env_.AcquireActive();
     ConfigHandleGuard guard(configDefinition_);
 
     const std::string inputJson =
@@ -117,19 +116,19 @@ std::string SzCoreConfig::RegisterDataSource(const std::string& dataSourceCode) 
 
     SzConfig_registerDataSource_result registerResult =
         SzConfig_registerDataSource_helper(guard.Get(), inputJson.c_str());
-    CheckReturnCode(registerResult.returnCode, SzModule::Config);
-    std::string result = TakeResponse(registerResult.response);
+    std::string result = TakeResponse(
+        registerResult.returnCode, registerResult.response, SzModule::Config);
 
     // Re-export the updated config and store it as the new backing definition.
     SzConfig_export_result exportResult = SzConfig_export_helper(guard.Get());
-    CheckReturnCode(exportResult.returnCode, SzModule::Config);
-    configDefinition_ = TakeResponse(exportResult.response);
+    configDefinition_ = TakeResponse(exportResult.returnCode,
+                                     exportResult.response, SzModule::Config);
 
     return result;
 }
 
 void SzCoreConfig::UnregisterDataSource(const std::string& dataSourceCode) {
-    env_.EnsureActive();
+    const auto active = env_.AcquireActive();
     ConfigHandleGuard guard(configDefinition_);
 
     const std::string inputJson =
@@ -141,8 +140,8 @@ void SzCoreConfig::UnregisterDataSource(const std::string& dataSourceCode) {
 
     // Re-export the updated config and store it as the new backing definition.
     SzConfig_export_result exportResult = SzConfig_export_helper(guard.Get());
-    CheckReturnCode(exportResult.returnCode, SzModule::Config);
-    configDefinition_ = TakeResponse(exportResult.response);
+    configDefinition_ = TakeResponse(exportResult.returnCode,
+                                     exportResult.response, SzModule::Config);
 }
 
 }  // namespace senzing::sdk::core

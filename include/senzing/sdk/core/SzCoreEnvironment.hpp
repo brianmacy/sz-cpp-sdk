@@ -14,10 +14,12 @@
 #ifndef SENZING_SDK_CORE_SZCOREENVIRONMENT_HPP
 #define SENZING_SDK_CORE_SZCOREENVIRONMENT_HPP
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <string>
 
 #include "senzing/sdk/SzEnvironment.hpp"
@@ -93,20 +95,33 @@ public:
     /// constructed from within a Get* that already holds it).
     [[nodiscard]] std::optional<int64_t> GetConfigID() const noexcept;
 
-    /// Locks the environment mutex and throws SzEnvironmentDestroyedException if
-    /// this environment has been destroyed. Mirrors C# SzCoreEnvironment's
-    /// Execute/EnsureActive liveness guard and is called at the top of every
-    /// public subsystem method (SzCoreEngine/Product/ConfigManager/Diagnostic/
-    /// Config) before touching native state, so calls made after Destroy() fail
-    /// cleanly instead of using a torn-down native module.
+    /// Locks the environment mutex and throws SzEnvironmentDestroyedException
+    /// if this environment has been destroyed. Mirrors C# SzCoreEnvironment's
+    /// EnsureActive liveness check. It is a point-in-time probe only: subsystem
+    /// methods use AcquireActive() instead, which also keeps the environment
+    /// alive across the native call (the C# Execute/executing-count role).
     void EnsureActive();
+
+    /// Shared lifecycle lock returned by AcquireActive(). While a caller holds
+    /// one, Destroy() cannot tear down the native modules.
+    using ActiveLock = std::shared_lock<std::shared_mutex>;
+
+    /// Takes the lifecycle lock in SHARED mode and throws
+    /// SzEnvironmentDestroyedException if this environment has been destroyed.
+    /// Every subsystem method holds the returned lock across its native call,
+    /// so Destroy() (which takes the lock EXCLUSIVELY) waits for in-flight
+    /// native calls to finish, and calls that start after Destroy() fail
+    /// cleanly instead of entering a torn-down native module. The lock is not
+    /// recursive: a thread holding it must not call another subsystem method
+    /// or Destroy() (for example from an SzLogging callback).
+    [[nodiscard]] ActiveLock AcquireActive();
 
 private:
     SzCoreEnvironment(std::string instanceName, std::string settings,
                       bool verboseLogging, std::optional<int64_t> configID);
 
     /// Throws SzEnvironmentDestroyedException if this environment has been
-    /// destroyed. Caller must hold monitor_.
+    /// destroyed. Caller must hold monitor_ or lifecycle_ (either mode).
     void EnsureActiveLocked() const;
 
     /// Lazily creates and caches the engine. Caller must hold monitor_ and have
@@ -120,7 +135,18 @@ private:
     std::optional<int64_t> configID_;
 
     mutable std::mutex monitor_;
+    /// Lifecycle lock: shared across each subsystem native call
+    /// (AcquireActive), exclusive in Destroy(). Lock order: lifecycle_ before
+    /// monitor_.
+    mutable std::shared_mutex lifecycle_;
+    /// Written only while holding BOTH lifecycle_ (exclusive) and monitor_, so
+    /// it may be read under either one.
     bool destroyed_{false};
+    /// Set by Destroy() BEFORE it waits for the exclusive lifecycle_ lock.
+    /// AcquireActive() refuses new calls once it is set, so a steady stream of
+    /// shared (reader) locks cannot starve Destroy(): std::shared_mutex makes
+    /// no fairness promise, and glibc's default rwlock prefers readers.
+    std::atomic<bool> destroying_{false};
 
     // Per-process singleton enforcement (mirrors C# active-instance pattern).
     static std::mutex s_classMutex_;

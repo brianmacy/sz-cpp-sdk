@@ -29,33 +29,33 @@ SzCoreDiagnostic::SzCoreDiagnostic(SzCoreEnvironment& env) : env_(env) {
 }
 
 std::string SzCoreDiagnostic::GetRepositoryInfo() {
-    env_.EnsureActive();
+    const auto active = env_.AcquireActive();
     SzDiagnostic_getRepositoryInfo_result result =
         SzDiagnostic_getRepositoryInfo_helper();
-    CheckReturnCode(result.returnCode, SzModule::Diagnostic);
-    return TakeResponse(result.response);
+    return TakeResponse(result.returnCode, result.response,
+                        SzModule::Diagnostic);
 }
 
 std::string SzCoreDiagnostic::CheckRepositoryPerformance(int32_t secondsToRun) {
-    env_.EnsureActive();
+    const auto active = env_.AcquireActive();
     SzDiagnostic_checkRepositoryPerformance_result result =
         SzDiagnostic_checkRepositoryPerformance_helper(secondsToRun);
-    CheckReturnCode(result.returnCode, SzModule::Diagnostic);
-    return TakeResponse(result.response);
+    return TakeResponse(result.returnCode, result.response,
+                        SzModule::Diagnostic);
 }
 
 void SzCoreDiagnostic::PurgeRepository() {
-    env_.EnsureActive();
+    const auto active = env_.AcquireActive();
     const int64_t returnCode = SzDiagnostic_purgeRepository();
     CheckReturnCode(returnCode, SzModule::Diagnostic);
 }
 
 std::string SzCoreDiagnostic::GetFeature(int64_t featureID) {
-    env_.EnsureActive();
+    const auto active = env_.AcquireActive();
     SzDiagnostic_getFeature_result result =
         SzDiagnostic_getFeature_helper(featureID);
-    CheckReturnCode(result.returnCode, SzModule::Diagnostic);
-    return TakeResponse(result.response);
+    return TakeResponse(result.returnCode, result.response,
+                        SzModule::Diagnostic);
 }
 
 void SzCoreDiagnostic::Destroy() {

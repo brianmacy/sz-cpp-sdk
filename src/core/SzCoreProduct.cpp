@@ -16,14 +16,14 @@ SzCoreProduct::SzCoreProduct(SzCoreEnvironment& env) : env_(env) {
 }
 
 std::string SzCoreProduct::GetLicense() {
-    env_.EnsureActive();
+    const auto active = env_.AcquireActive();
     // SzProduct_getLicense returns a statically-owned char* (do NOT free).
     char* response = SzProduct_getLicense();
     return response != nullptr ? std::string{response} : std::string{};
 }
 
 std::string SzCoreProduct::GetVersion() {
-    env_.EnsureActive();
+    const auto active = env_.AcquireActive();
     // SzProduct_getVersion returns a statically-owned char* (do NOT free).
     char* response = SzProduct_getVersion();
     return response != nullptr ? std::string{response} : std::string{};

@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstring>
 
 #include "SzExceptionMapper.hpp"
 
@@ -54,10 +55,10 @@ std::string GetLastException(SzModule module) {
     if (copied <= 0) {
         return std::string{};
     }
-    // The returned length INCLUDES the trailing NUL (verified empirically), and
-    // the buffer is NUL-terminated, so constructing from the C string is safe
-    // and yields exactly the message without the terminator.
-    return std::string{buffer.data()};
+    // The returned length INCLUDES the trailing NUL (verified empirically).
+    // Bound the scan by the buffer size anyway: a message that fills the
+    // buffer without a terminator must not be read past the end.
+    return std::string{buffer.data(), strnlen(buffer.data(), buffer.size())};
 }
 
 void ClearLastException(SzModule module) {
@@ -90,13 +91,12 @@ void CheckReturnCode(int64_t returnCode, SzModule module) {
     ThrowSzException(errorCode, message);
 }
 
-std::string TakeResponse(char* response) {
-    if (response == nullptr) {
-        return std::string{};
-    }
-    std::string result{response};
-    SzHelper_free(response);
-    return result;
+std::string TakeResponse(int64_t returnCode, char* response, SzModule module) {
+    // Own the response before the return-code check so a response returned
+    // alongside an error is still freed when CheckReturnCode throws.
+    const SzResponsePtr owned{response, &SzHelper_free};
+    CheckReturnCode(returnCode, module);
+    return owned ? std::string{owned.get()} : std::string{};
 }
 
 }  // namespace senzing::sdk::core

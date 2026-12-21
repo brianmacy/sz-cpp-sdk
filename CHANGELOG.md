@@ -12,6 +12,47 @@ used `4.3.0` for the mirrored C# SDK API version instead.
 
 ## [Unreleased]
 
+### Added
+
+- **Sanitizer builds and CI jobs.** New CMake options
+  `SZ_CPP_SDK_ENABLE_TSAN` (ThreadSanitizer; requires
+  `SZ_CPP_SDK_ENABLE_ASAN=OFF`) and `SZ_CPP_SDK_ENABLE_UBSAN`
+  (UndefinedBehaviorSanitizer, `-fno-sanitize-recover`, combines with ASan).
+  On Linux the TSan test runs preload the `sz_no_deepbind` shim as the ASan
+  runs do. CI runs the real-engine suite three ways: ASan (the existing
+  required check, `Build & real-engine tests`), ASan + UBSan, and TSan.
+  The TSan job suppresses reports inside the uninstrumented `libSz.so`
+  (`test/tsan.supp`); races in this SDK's own code are still reported.
+
+### Fixed
+
+- **`Destroy()` racing native calls on other threads.** Subsystem methods
+  checked that the environment was active and then released the lock before
+  the native call, so `Destroy()` on another thread could tear the native
+  modules down under a call in flight. Each subsystem method now holds a shared
+  lifecycle lock (`SzCoreEnvironment::AcquireActive()`) across its native call
+  and `Destroy()` takes it exclusively: `Destroy()` waits for in-flight calls,
+  and calls that start after it throw `SzEnvironmentDestroyedException`.
+  `Destroy()` first marks the environment as being destroyed, so new calls
+  are refused at once and a steady stream of readers cannot starve it
+  (`std::shared_mutex` is not fair, and glibc prefers readers). New test
+  `SzCoreEnvironmentTest.TestDestroyRaceConditions`, which also fails if
+  `Destroy()` takes more than 60 s.
+- **Native responses leaked on error paths.** A heap response the native layer
+  returned together with a non-zero return code was never freed, because the
+  return code was checked (and threw) before the response was taken. The
+  response is now owned by a `std::unique_ptr` with `SzHelper_free` before the
+  check.
+- **Unbounded read of the last-exception message.** The 4096-byte message
+  buffer is now measured with `strnlen` bounded by the buffer size instead of
+  an unbounded `strlen`.
+- **README `FetchContent` example.** It pointed at a repository that does not
+  exist; it now uses `https://github.com/brianmacy/sz-cpp-sdk.git` pinned to
+  the `v4.5.0-3` commit SHA, and says never to use a branch.
+- **CI hardening.** `ci.yml` runs with a read-only `GITHUB_TOKEN`
+  (`permissions: contents: read`) and verifies the downloaded `senzingrepo`
+  `.deb` against a pinned SHA-256 before installing it.
+
 ## [4.5.0-3] - 2026-12-20
 
 ### Added

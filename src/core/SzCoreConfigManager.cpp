@@ -138,7 +138,7 @@ void SzCoreConfigManager::EnsureConfigMgrInitialized() {
 }
 
 std::unique_ptr<SzConfig> SzCoreConfigManager::CreateConfig() {
-    env_.EnsureActive();
+    const auto active = env_.AcquireActive();
     std::lock_guard<std::mutex> guard(monitor_);
     SzConfig_create_result createResult = SzConfig_create_helper();
     CheckReturnCode(createResult.returnCode, SzModule::Config);
@@ -150,8 +150,8 @@ std::unique_ptr<SzConfig> SzCoreConfigManager::CreateConfig() {
         // Close the handle regardless of the export outcome, then propagate
         // any export error (mirrors the C# try/finally close).
         const int64_t closeCode = SzConfig_close_helper(handle);
-        CheckReturnCode(exportResult.returnCode, SzModule::Config);
-        configDef = TakeResponse(exportResult.response);
+        configDef = TakeResponse(exportResult.returnCode, exportResult.response,
+                                 SzModule::Config);
         CheckReturnCode(closeCode, SzModule::Config);
     }
     return std::make_unique<SzCoreConfig>(env_, std::move(configDef));
@@ -159,7 +159,7 @@ std::unique_ptr<SzConfig> SzCoreConfigManager::CreateConfig() {
 
 std::unique_ptr<SzConfig> SzCoreConfigManager::CreateConfig(
     const std::string& configDefinition) {
-    env_.EnsureActive();
+    const auto active = env_.AcquireActive();
     std::lock_guard<std::mutex> guard(monitor_);
     SzConfig_load_result loadResult =
         SzConfig_load_helper(configDefinition.c_str());
@@ -170,26 +170,26 @@ std::unique_ptr<SzConfig> SzCoreConfigManager::CreateConfig(
     {
         SzConfig_export_result exportResult = SzConfig_export_helper(handle);
         const int64_t closeCode = SzConfig_close_helper(handle);
-        CheckReturnCode(exportResult.returnCode, SzModule::Config);
-        configDef = TakeResponse(exportResult.response);
+        configDef = TakeResponse(exportResult.returnCode, exportResult.response,
+                                 SzModule::Config);
         CheckReturnCode(closeCode, SzModule::Config);
     }
     return std::make_unique<SzCoreConfig>(env_, std::move(configDef));
 }
 
 std::unique_ptr<SzConfig> SzCoreConfigManager::CreateConfig(int64_t configID) {
-    env_.EnsureActive();
+    const auto active = env_.AcquireActive();
     std::lock_guard<std::mutex> guard(monitor_);
     EnsureConfigMgrInitialized();
     SzConfigMgr_getConfig_result result = SzConfigMgr_getConfig_helper(configID);
-    CheckReturnCode(result.returnCode, SzModule::ConfigMgr);
-    std::string configDef = TakeResponse(result.response);
+    std::string configDef =
+        TakeResponse(result.returnCode, result.response, SzModule::ConfigMgr);
     return std::make_unique<SzCoreConfig>(env_, std::move(configDef));
 }
 
 int64_t SzCoreConfigManager::RegisterConfig(const std::string& configDefinition,
                                             const std::string& configComment) {
-    env_.EnsureActive();
+    const auto active = env_.AcquireActive();
     std::lock_guard<std::mutex> guard(monitor_);
     EnsureConfigMgrInitialized();
     SzConfigMgr_registerConfig_result result = SzConfigMgr_registerConfig_helper(
@@ -206,17 +206,17 @@ int64_t SzCoreConfigManager::RegisterConfig(
 }
 
 std::string SzCoreConfigManager::GetConfigRegistry() {
-    env_.EnsureActive();
+    const auto active = env_.AcquireActive();
     std::lock_guard<std::mutex> guard(monitor_);
     EnsureConfigMgrInitialized();
     SzConfigMgr_getConfigRegistry_result result =
         SzConfigMgr_getConfigRegistry_helper();
-    CheckReturnCode(result.returnCode, SzModule::ConfigMgr);
-    return TakeResponse(result.response);
+    return TakeResponse(result.returnCode, result.response,
+                        SzModule::ConfigMgr);
 }
 
 int64_t SzCoreConfigManager::GetDefaultConfigID() {
-    env_.EnsureActive();
+    const auto active = env_.AcquireActive();
     std::lock_guard<std::mutex> guard(monitor_);
     EnsureConfigMgrInitialized();
     SzConfigMgr_getDefaultConfigID_result result =
@@ -227,7 +227,7 @@ int64_t SzCoreConfigManager::GetDefaultConfigID() {
 
 void SzCoreConfigManager::ReplaceDefaultConfigID(int64_t currentDefaultConfigID,
                                                  int64_t newDefaultConfigID) {
-    env_.EnsureActive();
+    const auto active = env_.AcquireActive();
     std::lock_guard<std::mutex> guard(monitor_);
     EnsureConfigMgrInitialized();
     const int64_t returnCode = SzConfigMgr_replaceDefaultConfigID(
@@ -236,7 +236,7 @@ void SzCoreConfigManager::ReplaceDefaultConfigID(int64_t currentDefaultConfigID,
 }
 
 void SzCoreConfigManager::SetDefaultConfigID(int64_t configID) {
-    env_.EnsureActive();
+    const auto active = env_.AcquireActive();
     std::lock_guard<std::mutex> guard(monitor_);
     EnsureConfigMgrInitialized();
     const int64_t returnCode = SzConfigMgr_setDefaultConfigID(configID);
