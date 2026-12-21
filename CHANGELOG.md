@@ -30,8 +30,12 @@ used `4.3.0` for the mirrored C# SDK API version instead.
   modules down under a call in flight. Each subsystem method now holds a shared
   lifecycle lock (`SzCoreEnvironment::AcquireActive()`) across its native call
   and `Destroy()` takes it exclusively: `Destroy()` waits for in-flight calls,
-  and calls that start after it throw `SzEnvironmentDestroyedException`. New
-  test `SzCoreEnvironmentTest.TestDestroyRaceConditions`.
+  and calls that start after it throw `SzEnvironmentDestroyedException`.
+  `Destroy()` first marks the environment as being destroyed, so new calls
+  are refused at once and a steady stream of readers cannot starve it
+  (`std::shared_mutex` is not fair, and glibc prefers readers). New test
+  `SzCoreEnvironmentTest.TestDestroyRaceConditions`, which also fails if
+  `Destroy()` takes more than 60 s.
 - **Native responses leaked on error paths.** A heap response the native layer
   returned together with a non-zero return code was never freed, because the
   return code was checked (and threw) before the response was taken. The

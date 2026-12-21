@@ -14,6 +14,7 @@
 #ifndef SENZING_SDK_CORE_SZCOREENVIRONMENT_HPP
 #define SENZING_SDK_CORE_SZCOREENVIRONMENT_HPP
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -141,6 +142,11 @@ private:
     /// Written only while holding BOTH lifecycle_ (exclusive) and monitor_, so
     /// it may be read under either one.
     bool destroyed_{false};
+    /// Set by Destroy() BEFORE it waits for the exclusive lifecycle_ lock.
+    /// AcquireActive() refuses new calls once it is set, so a steady stream of
+    /// shared (reader) locks cannot starve Destroy(): std::shared_mutex makes
+    /// no fairness promise, and glibc's default rwlock prefers readers.
+    std::atomic<bool> destroying_{false};
 
     // Per-process singleton enforcement (mirrors C# active-instance pattern).
     static std::mutex s_classMutex_;

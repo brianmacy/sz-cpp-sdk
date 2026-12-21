@@ -222,7 +222,7 @@ TEST_F(SzCoreEnvironmentTest, TestGetProduct) {
 // Outcome of one racing worker: how many native calls completed, and whether it
 // stopped on the expected SzEnvironmentDestroyedException.
 struct RaceResult {
-    int completed{0};
+    std::int64_t completed{0};
     bool sawDestroyed{false};
     std::string unexpected;  // non-empty if anything else was thrown
 };
@@ -287,7 +287,12 @@ TEST_F(SzCoreEnvironmentTest, TestDestroyRaceConditions) {
         while (started.load() < static_cast<int>(calls.size())) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
+        // Destroy() must not be starved by the workers' steady shared locks:
+        // it only waits for the calls already in flight.
+        const auto destroyStart = std::chrono::steady_clock::now();
         env->Destroy();
+        EXPECT_LT(std::chrono::steady_clock::now() - destroyStart, std::chrono::seconds(60))
+            << "Destroy() was starved by in-flight readers";
         for (auto& worker : workers) {
             worker.join();
         }

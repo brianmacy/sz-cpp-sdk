@@ -126,6 +126,12 @@ void SzCoreEnvironment::EnsureActive() {
 }
 
 SzCoreEnvironment::ActiveLock SzCoreEnvironment::AcquireActive() {
+    // Refuse new calls once Destroy() has started, so readers cannot keep
+    // the shared lock held forever and starve it (see destroying_).
+    if (destroying_.load(std::memory_order_acquire)) {
+        throw SzEnvironmentDestroyedException(
+            "The Senzing environment has already been destroyed.");
+    }
     ActiveLock lock(lifecycle_);
     EnsureActiveLocked();
     return lock;
@@ -214,6 +220,9 @@ void SzCoreEnvironment::Destroy() {
     // Exclusive lifecycle lock first: waits for every in-flight subsystem
     // native call (each holds AcquireActive's shared lock) to return, and
     // blocks new ones, before any native module is torn down.
+    // Mark destroying first so no new call takes the shared lock; then only
+    // the calls already in flight have to drain.
+    destroying_.store(true, std::memory_order_release);
     std::unique_lock<std::shared_mutex> lifecycle(lifecycle_);
     std::lock_guard<std::mutex> guard(monitor_);
     if (destroyed_) {
