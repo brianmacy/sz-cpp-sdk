@@ -187,6 +187,8 @@ TEST_F(SzCoreEngineWriteTest, EmbeddedNulIsBadInput) {
         {"SearchByAttributes", [&] { engine.SearchByAttributes(kRecord1 + "\0x"s); }},
         {"SearchByAttributes profile",
          [&] { engine.SearchByAttributes(kRecord1, "SEARCH\0x"s); }},
+        {"WhySearch", [&] { engine.WhySearch(kRecord1 + "\0x"s, 1); }},
+        {"WhySearch profile", [&] { engine.WhySearch(kRecord1, 1, "SEARCH\0x"s); }},
         {"GetEntity", [&] { engine.GetEntity(kDataSource, id); }},
         {"GetRecord", [&] { engine.GetRecord(kDataSource, id); }},
         {"FindInterestingEntities",
@@ -203,8 +205,12 @@ TEST_F(SzCoreEngineWriteTest, EmbeddedNulIsBadInput) {
     }
     // Record keys travel as JSON, where a NUL is escaped: the whole ID arrives
     // and no record has it.
-    EXPECT_THROW(engine.GetVirtualEntity(Keys{{kDataSource, id}}),
-                 senzing::sdk::SzNotFoundException);
+    using senzing::sdk::SzNotFoundException;
+    EXPECT_THROW(engine.GetVirtualEntity(Keys{{kDataSource, id}}), SzNotFoundException);
+    EXPECT_THROW(engine.FindNetwork(Keys{{kDataSource, id}}, 1, 0, 10),
+                 SzNotFoundException);
+    EXPECT_THROW(engine.FindPath(kDataSource, "R1", kDataSource, "R2", 2, {}, {source}),
+                 SzBadInputException);
     // R1 is still there, with its own data.
     EXPECT_EQ(engine.GetRecord(kDataSource, "R1").find("R2"), std::string::npos);
     env->Destroy();

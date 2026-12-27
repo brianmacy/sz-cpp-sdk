@@ -50,6 +50,8 @@ SzCoreConfig::SzCoreConfig(SzCoreEnvironment& env, std::string configDefinition)
       envLifetime_(env.Lifetime()),
       configDefinition_(std::move(configDefinition)) {}
 
+// Detects an environment that is already gone. It does not hold the environment:
+// the caller must not destroy it while a config call runs.
 void SzCoreConfig::EnsureEnvironment() const {
     if (envLifetime_.expired()) {
         throw SzEnvironmentDestroyedException(
