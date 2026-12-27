@@ -23,7 +23,7 @@ namespace senzing::sdk::core {
 void CheckReturnCode(int64_t returnCode);
 
 /// `text` as the NUL-terminated string the C API takes; valid as long as `text`.
-/// Every string argument goes through here. Throws SzBadInputException if
+/// Every string argument (except the log file path, checked in SzLogging.cpp) goes through here. Throws SzBadInputException if
 /// `text` contains a NUL: the engine would see only the part before it, e.g.
 /// another record's ID.
 const char* CString(const std::string& text);

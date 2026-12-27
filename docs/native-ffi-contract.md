@@ -44,7 +44,8 @@ struct Sz_getActiveConfigID_result        { int64_t   configID;     int64_t retu
   it via `void SzHelper_free(void* pointer)`. Handles (config/export) returned in `response` are
   **not** freed via `SzHelper_free`; they are released by their dedicated close function.
 - **String I/O**: all `const char*` inputs are null-terminated UTF-8, so every string argument goes
-  through `CString()` (`src/core/sz_helpers.hpp`), which refuses an embedded NUL; all string outputs are
+  through `CString()` (`src/core/sz_helpers.hpp`), which refuses an embedded NUL (the log
+  file path has the same check in `SzLogging.cpp`); all string outputs are
   null-terminated UTF-8.
 - **`SzProduct_getLicense` / `SzProduct_getVersion`** return `char*` directly (no result struct, no
   return code) and are **not** freed by the caller (statically owned).
