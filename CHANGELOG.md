@@ -12,6 +12,18 @@ used `4.3.0` for the mirrored C# SDK API version instead.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A string argument with an embedded NUL acted on another record.** The native
+  API takes NUL-terminated strings, so `DeleteRecord("TEST", id)` with the ID
+  `"R1\0x"` deleted record `R1`. Data source codes, record and config
+  definitions, comments, the instance name and settings were cut the same way.
+  Every such argument now throws `SzBadInputException`. Sets of record keys and
+  data source codes travel as JSON and were never cut.
+- **An `SzConfig` that outlived its environment object read freed memory.** Its
+  methods now throw `SzEnvironmentDestroyedException`. The layout of `SzCoreConfig`
+  and `SzCoreEnvironment` changed, so rebuild code that uses them.
+
 ### Changed (breaking: Senzing v5)
 
 - **Logging is independent of the environment.** `SzLogging` is now a static

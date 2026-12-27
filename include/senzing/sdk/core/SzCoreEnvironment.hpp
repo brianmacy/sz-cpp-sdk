@@ -110,6 +110,12 @@ public:
     /// config and product calls need only the environment Build initialized.
     void EnsureEnvironment();
 
+    /// Expires when this object is destroyed: lets an object that the caller
+    /// owns (SzCoreConfig) check that its environment still exists.
+    [[nodiscard]] std::weak_ptr<const void> Lifetime() const noexcept {
+        return lifetime_;
+    }
+
 private:
     SzCoreEnvironment(std::string instanceName, std::string settings,
                       std::optional<int64_t> configID);
@@ -168,6 +174,9 @@ private:
     std::unique_ptr<SzCoreConfigManager> coreConfigManager_;
     std::unique_ptr<SzCoreDiagnostic> coreDiagnostic_;
     std::unique_ptr<SzCoreEngine> coreEngine_;
+
+    /// Expires with this object (see Lifetime).
+    std::shared_ptr<const void> lifetime_{std::make_shared<char>()};
 };
 
 }  // namespace senzing::sdk::core

@@ -211,12 +211,12 @@ void SzCoreEnvironment::EnsureEnvironmentLocked() {
         return;
     }
     // One settings document holds both tiers: split it by the engine's rules.
-    const std::string tiers = TakeResult(Szinternal_splitSettings(settings_.c_str()));
+    const std::string tiers = TakeResult(Szinternal_splitSettings(CString(settings_)));
     std::size_t from = 0;
     runtimeSettings_ = TierOf(tiers, "RUNTIME", from);
     sessionSettings_ = TierOf(tiers, "SESSION", from);
-    CheckReturnCode(SzEnvironment_init(instanceName_.c_str(),
-                                       runtimeSettings_.c_str()));
+    CheckReturnCode(SzEnvironment_init(CString(instanceName_),
+                                       CString(runtimeSettings_)));
     environmentInitialized_ = true;
 }
 
@@ -228,10 +228,10 @@ std::uint64_t SzCoreEnvironment::EnsureSessionLocked() {
     SzSessionHandle session = 0;
     const int64_t returnCode =
         configID_.has_value()
-            ? SzSession_openWithConfigID(instanceName_.c_str(),
-                                         sessionSettings_.c_str(), *configID_,
+            ? SzSession_openWithConfigID(CString(instanceName_),
+                                         CString(sessionSettings_), *configID_,
                                          &session)
-            : SzSession_open(instanceName_.c_str(), sessionSettings_.c_str(),
+            : SzSession_open(CString(instanceName_), CString(sessionSettings_),
                              &session);
     CheckReturnCode(returnCode);
     session_ = session;

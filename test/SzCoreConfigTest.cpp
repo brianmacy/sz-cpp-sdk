@@ -29,6 +29,7 @@
 
 namespace {
 
+using senzing::sdk::core::SzCoreEnvironment;
 using senzing::sdk::SzConfig;
 using senzing::sdk::SzConfigManager;
 using senzing::sdk::SzEnvironmentDestroyedException;
@@ -203,6 +204,51 @@ TEST_F(SzCoreConfigTest, ConfigUnusableAfterDestroy) {
 
     EXPECT_THROW(config->Export(), SzEnvironmentDestroyedException)
         << "Held SzConfig should be unusable after the environment is destroyed";
+}
+
+// A string argument with an embedded NUL is refused, not cut at the NUL.
+TEST_F(SzCoreConfigTest, EmbeddedNulIsBadInput) {
+    using namespace std::string_literals;
+    using senzing::sdk::SzBadInputException;
+    auto env = NewEnvironment();
+    auto& configMgr = env->GetConfigManager();
+    auto config = configMgr.CreateConfig();
+    const std::string before = config->Export();
+    EXPECT_THROW(config->RegisterDataSource("CUSTOMERS\0x"s), SzBadInputException);
+    EXPECT_THROW(config->UnregisterDataSource("TEST\0x"s), SzBadInputException);
+    EXPECT_EQ(config->Export(), before);
+    EXPECT_THROW(configMgr.CreateConfig(before + "\0x"s), SzBadInputException);
+    EXPECT_THROW(configMgr.RegisterConfig(before, "comment\0x"s), SzBadInputException);
+    EXPECT_THROW(configMgr.RegisterConfig(before + "\0x"s), SzBadInputException);
+    EXPECT_THROW(configMgr.SetDefaultConfig(before + "\0x"s), SzBadInputException);
+    env->Destroy();
+}
+
+// Build refuses a NUL in the instance name and the settings, and leaves nothing
+// open: the next Build succeeds.
+TEST_F(SzCoreConfigTest, EmbeddedNulInBuilderIsBadInput) {
+    using namespace std::string_literals;
+    using senzing::sdk::SzBadInputException;
+    const auto build = [](const std::string& name, const std::string& settings) {
+        return SzCoreEnvironment::NewBuilder().InstanceName(name).Settings(settings).Build();
+    };
+    EXPECT_THROW(static_cast<void>(build("name\0x"s, GetRepoSettings())), SzBadInputException);
+    EXPECT_THROW(static_cast<void>(build("name", GetRepoSettings() + "\0x"s)),
+                 SzBadInputException);
+    build("name", GetRepoSettings())->Destroy();
+}
+
+// A config that outlives its environment object reports that the environment is
+// gone (it kept a reference to the freed object).
+TEST_F(SzCoreConfigTest, ConfigOutlivesEnvironment) {
+    auto env = NewEnvironment();
+    auto config = env->GetConfigManager().CreateConfig();
+    env.reset();
+    using senzing::sdk::SzEnvironmentDestroyedException;
+    EXPECT_THROW(config->Export(), SzEnvironmentDestroyedException);
+    EXPECT_THROW(config->GetDataSourceRegistry(), SzEnvironmentDestroyedException);
+    EXPECT_THROW(config->RegisterDataSource("X"), SzEnvironmentDestroyedException);
+    EXPECT_THROW(config->UnregisterDataSource("X"), SzEnvironmentDestroyedException);
 }
 
 }  // namespace

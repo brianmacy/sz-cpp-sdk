@@ -10,7 +10,11 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <functional>
+#include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "abstract_test.hpp"
 #include "senzing/sdk/SzEngine.hpp"
@@ -155,6 +159,60 @@ TEST_F(SzCoreEngineWriteTest, TestProcessRedoRecords) {
     EXPECT_GT(processed, 0) << "expected to process at least one redo record";
     EXPECT_EQ(engine.CountRedoRecords(), 0)
         << "redo queue should be empty after draining";
+    env->Destroy();
+}
+
+// A string argument with an embedded NUL is refused: cut at the NUL it would
+// name another record.
+TEST_F(SzCoreEngineWriteTest, EmbeddedNulIsBadInput) {
+    using namespace std::string_literals;
+    using senzing::sdk::SzBadInputException;
+    using Keys = std::set<std::pair<std::string, std::string>>;
+    auto env = NewEnvironment();
+    SzEngine& engine = env->GetEngine();
+    engine.AddRecord(kDataSource, "R1", kRecord1);
+    engine.AddRecord(kDataSource, "R2", kRecord2);
+    const std::string id = "R1\0x"s;
+    const std::string source = kDataSource + "\0x"s;
+
+    const std::vector<std::pair<const char*, std::function<void()>>> calls = {
+        {"AddRecord id", [&] { engine.AddRecord(kDataSource, id, kRecord2); }},
+        {"AddRecord source", [&] { engine.AddRecord(source, "R1", kRecord2); }},
+        {"AddRecord definition",
+         [&] { engine.AddRecord(kDataSource, "R1", kRecord2 + "\0x"s); }},
+        {"GetRecordPreview", [&] { engine.GetRecordPreview(kRecord1 + "\0x"s); }},
+        {"DeleteRecord id", [&] { engine.DeleteRecord(kDataSource, id); }},
+        {"DeleteRecord source", [&] { engine.DeleteRecord(source, "R1"); }},
+        {"ReevaluateRecord", [&] { engine.ReevaluateRecord(kDataSource, id); }},
+        {"SearchByAttributes", [&] { engine.SearchByAttributes(kRecord1 + "\0x"s); }},
+        {"SearchByAttributes profile",
+         [&] { engine.SearchByAttributes(kRecord1, "SEARCH\0x"s); }},
+        {"WhySearch", [&] { engine.WhySearch(kRecord1 + "\0x"s, 1); }},
+        {"WhySearch profile", [&] { engine.WhySearch(kRecord1, 1, "SEARCH\0x"s); }},
+        {"GetEntity", [&] { engine.GetEntity(kDataSource, id); }},
+        {"GetRecord", [&] { engine.GetRecord(kDataSource, id); }},
+        {"FindInterestingEntities",
+         [&] { engine.FindInterestingEntities(kDataSource, id); }},
+        {"FindPath start", [&] { engine.FindPath(kDataSource, id, kDataSource, "R2", 2); }},
+        {"FindPath end", [&] { engine.FindPath(kDataSource, "R2", kDataSource, id, 2); }},
+        {"WhyRecordInEntity", [&] { engine.WhyRecordInEntity(kDataSource, id); }},
+        {"WhyRecords", [&] { engine.WhyRecords(kDataSource, "R2", kDataSource, id); }},
+        {"ExportCsvEntityReport", [&] { engine.ExportCsvEntityReport("*\0x"s); }},
+        {"ProcessRedoRecord", [&] { engine.ProcessRedoRecord("{}\0x"s); }},
+    };
+    for (const auto& [name, call] : calls) {
+        EXPECT_THROW(call(), SzBadInputException) << name;
+    }
+    // Record keys travel as JSON, where a NUL is escaped: the whole ID arrives
+    // and no record has it.
+    using senzing::sdk::SzNotFoundException;
+    EXPECT_THROW(engine.GetVirtualEntity(Keys{{kDataSource, id}}), SzNotFoundException);
+    EXPECT_THROW(engine.FindNetwork(Keys{{kDataSource, id}}, 1, 0, 10),
+                 SzNotFoundException);
+    EXPECT_THROW(engine.FindPath(kDataSource, "R1", kDataSource, "R2", 2, {}, {source}),
+                 SzBadInputException);
+    // R1 is still there, with its own data.
+    EXPECT_EQ(engine.GetRecord(kDataSource, "R1").find("R2"), std::string::npos);
     env->Destroy();
 }
 

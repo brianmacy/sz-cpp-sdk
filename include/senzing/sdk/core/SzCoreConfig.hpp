@@ -13,6 +13,7 @@
 #ifndef SENZING_SDK_CORE_SZCORECONFIG_HPP
 #define SENZING_SDK_CORE_SZCORECONFIG_HPP
 
+#include <memory>
 #include <string>
 
 #include "senzing/sdk/SzConfig.hpp"
@@ -39,7 +40,12 @@ public:
     void UnregisterDataSource(const std::string& dataSourceCode) override;
 
 private:
+    /// Throws SzEnvironmentDestroyedException if the environment was destroyed
+    /// or its object is gone (the caller owns this config, so it can outlive it).
+    void EnsureEnvironment() const;
+
     SzCoreEnvironment& env_;
+    std::weak_ptr<const void> envLifetime_;
     std::string configDefinition_;
 };
 
