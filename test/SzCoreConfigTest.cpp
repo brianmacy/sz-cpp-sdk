@@ -205,4 +205,33 @@ TEST_F(SzCoreConfigTest, ConfigUnusableAfterDestroy) {
         << "Held SzConfig should be unusable after the environment is destroyed";
 }
 
+// A string argument with an embedded NUL is refused, not cut at the NUL.
+TEST_F(SzCoreConfigTest, EmbeddedNulIsBadInput) {
+    using namespace std::string_literals;
+    using senzing::sdk::SzBadInputException;
+    auto env = NewEnvironment();
+    auto& configMgr = env->GetConfigManager();
+    auto config = configMgr.CreateConfig();
+    const std::string before = config->Export();
+    EXPECT_THROW(config->RegisterDataSource("CUSTOMERS\0x"s), SzBadInputException);
+    EXPECT_THROW(config->UnregisterDataSource("TEST\0x"s), SzBadInputException);
+    EXPECT_EQ(config->Export(), before);
+    EXPECT_THROW(configMgr.CreateConfig(before + "\0x"s), SzBadInputException);
+    EXPECT_THROW(configMgr.RegisterConfig(before, "comment\0x"s), SzBadInputException);
+    env->Destroy();
+}
+
+// A config that outlives its environment object reports that the environment is
+// gone (it kept a reference to the freed object).
+TEST_F(SzCoreConfigTest, ConfigOutlivesEnvironment) {
+    auto env = NewEnvironment();
+    auto config = env->GetConfigManager().CreateConfig();
+    env.reset();
+    using senzing::sdk::SzEnvironmentDestroyedException;
+    EXPECT_THROW(config->Export(), SzEnvironmentDestroyedException);
+    EXPECT_THROW(config->GetDataSourceRegistry(), SzEnvironmentDestroyedException);
+    EXPECT_THROW(config->RegisterDataSource("X"), SzEnvironmentDestroyedException);
+    EXPECT_THROW(config->UnregisterDataSource("X"), SzEnvironmentDestroyedException);
+}
+
 }  // namespace

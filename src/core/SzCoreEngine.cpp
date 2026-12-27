@@ -145,30 +145,30 @@ std::string SzCoreEngine::AddRecord(const std::string& dataSourceCode,
                                     const std::string& recordDefinition,
                                     SzFlags flags) {
     return TakeResult(SzEngine_addRecord(env_.SessionHandle(),
-                                         dataSourceCode.c_str(), recordID.c_str(),
-                                         recordDefinition.c_str(), flags.Value()));
+                                         CString(dataSourceCode), CString(recordID),
+                                         CString(recordDefinition), flags.Value()));
 }
 
 std::string SzCoreEngine::GetRecordPreview(const std::string& recordDefinition,
                                            SzFlags flags) {
     return TakeResult(SzEngine_getRecordPreview(
-        env_.SessionHandle(), recordDefinition.c_str(), flags.Value()));
+        env_.SessionHandle(), CString(recordDefinition), flags.Value()));
 }
 
 std::string SzCoreEngine::DeleteRecord(const std::string& dataSourceCode,
                                        const std::string& recordID,
                                        SzFlags flags) {
     return TakeResult(SzEngine_deleteRecord(env_.SessionHandle(),
-                                            dataSourceCode.c_str(),
-                                            recordID.c_str(), flags.Value()));
+                                            CString(dataSourceCode),
+                                            CString(recordID), flags.Value()));
 }
 
 std::string SzCoreEngine::ReevaluateRecord(const std::string& dataSourceCode,
                                            const std::string& recordID,
                                            SzFlags flags) {
     return TakeResult(SzEngine_reevaluateRecord(env_.SessionHandle(),
-                                                dataSourceCode.c_str(),
-                                                recordID.c_str(), flags.Value()));
+                                                CString(dataSourceCode),
+                                                CString(recordID), flags.Value()));
 }
 
 std::string SzCoreEngine::ReevaluateEntity(int64_t entityID, SzFlags flags) {
@@ -180,23 +180,23 @@ std::string SzCoreEngine::SearchByAttributes(const std::string& attributes,
                                              const std::string& searchProfile,
                                              SzFlags flags) {
     // An empty profile means the default search profile (a null pointer).
-    const char* profile = searchProfile.empty() ? nullptr : searchProfile.c_str();
+    const char* profile = searchProfile.empty() ? nullptr : CString(searchProfile);
     return TakeResult(SzEngine_searchByAttributes(
-        env_.SessionHandle(), attributes.c_str(), profile, flags.Value()));
+        env_.SessionHandle(), CString(attributes), profile, flags.Value()));
 }
 
 std::string SzCoreEngine::SearchByAttributes(const std::string& attributes,
                                              SzFlags flags) {
     return TakeResult(SzEngine_searchByAttributes(
-        env_.SessionHandle(), attributes.c_str(), nullptr, flags.Value()));
+        env_.SessionHandle(), CString(attributes), nullptr, flags.Value()));
 }
 
 std::string SzCoreEngine::WhySearch(const std::string& attributes,
                                     int64_t entityID,
                                     const std::string& searchProfile,
                                     SzFlags flags) {
-    const char* profile = searchProfile.empty() ? nullptr : searchProfile.c_str();
-    return TakeResult(SzEngine_whySearch(env_.SessionHandle(), attributes.c_str(),
+    const char* profile = searchProfile.empty() ? nullptr : CString(searchProfile);
+    return TakeResult(SzEngine_whySearch(env_.SessionHandle(), CString(attributes),
                                          entityID, profile, flags.Value()));
 }
 
@@ -209,15 +209,15 @@ std::string SzCoreEngine::GetEntity(const std::string& dataSourceCode,
                                     const std::string& recordID,
                                     SzFlags flags) {
     return TakeResult(SzEngine_getEntityByRecordID(env_.SessionHandle(),
-                                                   dataSourceCode.c_str(),
-                                                   recordID.c_str(), flags.Value()));
+                                                   CString(dataSourceCode),
+                                                   CString(recordID), flags.Value()));
 }
 
 std::string SzCoreEngine::GetRecord(const std::string& dataSourceCode,
                                     const std::string& recordID,
                                     SzFlags flags) {
     return TakeResult(SzEngine_getRecord(env_.SessionHandle(),
-                                         dataSourceCode.c_str(), recordID.c_str(),
+                                         CString(dataSourceCode), CString(recordID),
                                          flags.Value()));
 }
 
@@ -231,7 +231,7 @@ std::string SzCoreEngine::FindInterestingEntities(
     const std::string& dataSourceCode, const std::string& recordID,
     SzFlags flags) {
     return TakeResult(SzEngine_findInterestingEntitiesByRecordID(
-        env_.SessionHandle(), dataSourceCode.c_str(), recordID.c_str(),
+        env_.SessionHandle(), CString(dataSourceCode), CString(recordID),
         flags.Value()));
 }
 
@@ -247,8 +247,8 @@ std::string SzCoreEngine::FindPath(
                                            : EncodeDataSources(requiredDataSources);
     return TakeResult(SzEngine_findPathByEntityID(
         env_.SessionHandle(), startEntityID, endEntityID, maxDegrees,
-        avoidEntityIDs.empty() ? nullptr : avoidanceJson.c_str(),
-        requiredDataSources.empty() ? nullptr : dataSourceJson.c_str(),
+        avoidEntityIDs.empty() ? nullptr : CString(avoidanceJson),
+        requiredDataSources.empty() ? nullptr : CString(dataSourceJson),
         flags.Value()));
 }
 
@@ -264,10 +264,10 @@ std::string SzCoreEngine::FindPath(
                                            ? std::string{}
                                            : EncodeDataSources(requiredDataSources);
     return TakeResult(SzEngine_findPathByRecordID(
-        env_.SessionHandle(), startDataSourceCode.c_str(), startRecordID.c_str(),
-        endDataSourceCode.c_str(), endRecordID.c_str(), maxDegrees,
-        avoidRecordKeys.empty() ? nullptr : avoidanceJson.c_str(),
-        requiredDataSources.empty() ? nullptr : dataSourceJson.c_str(),
+        env_.SessionHandle(), CString(startDataSourceCode), CString(startRecordID),
+        CString(endDataSourceCode), CString(endRecordID), maxDegrees,
+        avoidRecordKeys.empty() ? nullptr : CString(avoidanceJson),
+        requiredDataSources.empty() ? nullptr : CString(dataSourceJson),
         flags.Value()));
 }
 
@@ -278,7 +278,7 @@ std::string SzCoreEngine::FindNetwork(const std::set<int64_t>& entityIDs,
                                       SzFlags flags) {
     const std::string jsonEntityIDs = EncodeEntityIDs(entityIDs);
     return TakeResult(SzEngine_findNetworkByEntityID(
-        env_.SessionHandle(), jsonEntityIDs.c_str(), maxDegrees, buildOutDegrees,
+        env_.SessionHandle(), CString(jsonEntityIDs), maxDegrees, buildOutDegrees,
         buildOutMaxEntities, flags.Value()));
 }
 
@@ -288,7 +288,7 @@ std::string SzCoreEngine::FindNetwork(
     SzFlags flags) {
     const std::string jsonRecordKeys = EncodeRecordKeys(recordKeys);
     return TakeResult(SzEngine_findNetworkByRecordID(
-        env_.SessionHandle(), jsonRecordKeys.c_str(), maxDegrees, buildOutDegrees,
+        env_.SessionHandle(), CString(jsonRecordKeys), maxDegrees, buildOutDegrees,
         buildOutMaxEntities, flags.Value()));
 }
 
@@ -296,8 +296,8 @@ std::string SzCoreEngine::WhyRecordInEntity(const std::string& dataSourceCode,
                                             const std::string& recordID,
                                             SzFlags flags) {
     return TakeResult(SzEngine_whyRecordInEntity(env_.SessionHandle(),
-                                                 dataSourceCode.c_str(),
-                                                 recordID.c_str(), flags.Value()));
+                                                 CString(dataSourceCode),
+                                                 CString(recordID), flags.Value()));
 }
 
 std::string SzCoreEngine::WhyRecords(const std::string& dataSourceCode1,
@@ -306,8 +306,8 @@ std::string SzCoreEngine::WhyRecords(const std::string& dataSourceCode1,
                                      const std::string& recordID2,
                                      SzFlags flags) {
     return TakeResult(SzEngine_whyRecords(
-        env_.SessionHandle(), dataSourceCode1.c_str(), recordID1.c_str(),
-        dataSourceCode2.c_str(), recordID2.c_str(), flags.Value()));
+        env_.SessionHandle(), CString(dataSourceCode1), CString(recordID1),
+        CString(dataSourceCode2), CString(recordID2), flags.Value()));
 }
 
 std::string SzCoreEngine::WhyEntities(int64_t entityID1, int64_t entityID2,
@@ -326,7 +326,7 @@ std::string SzCoreEngine::GetVirtualEntity(
     SzFlags flags) {
     const std::string jsonRecordKeys = EncodeRecordKeys(recordKeys);
     return TakeResult(SzEngine_getVirtualEntity(
-        env_.SessionHandle(), jsonRecordKeys.c_str(), flags.Value()));
+        env_.SessionHandle(), CString(jsonRecordKeys), flags.Value()));
 }
 
 SzExportHandle SzCoreEngine::ExportJsonEntityReport(SzFlags flags) {
@@ -339,7 +339,7 @@ SzExportHandle SzCoreEngine::ExportJsonEntityReport(SzFlags flags) {
 SzExportHandle SzCoreEngine::ExportCsvEntityReport(
     const std::string& csvColumnList, SzFlags flags) {
     const SzHandleResult result = SzEngine_exportCSVEntityReport(
-        env_.SessionHandle(), csvColumnList.c_str(), flags.Value());
+        env_.SessionHandle(), CString(csvColumnList), flags.Value());
     CheckReturnCode(result.returnCode);
     return static_cast<SzExportHandle>(result.response);
 }
@@ -355,7 +355,7 @@ void SzCoreEngine::CloseExportReport(SzExportHandle exportHandle) {
 std::string SzCoreEngine::ProcessRedoRecord(const std::string& redoRecord,
                                             SzFlags flags) {
     return TakeResult(SzEngine_processRedoRecord(
-        env_.SessionHandle(), redoRecord.c_str(), flags.Value()));
+        env_.SessionHandle(), CString(redoRecord), flags.Value()));
 }
 
 std::string SzCoreEngine::GetRedoRecord() {

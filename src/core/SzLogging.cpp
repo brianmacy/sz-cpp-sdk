@@ -35,6 +35,7 @@
 
 #include "native_ffi.hpp"
 #include "senzing/sdk/SzException.hpp"
+#include "sz_helpers.hpp"
 #include "sz_logging_detail.hpp"
 
 namespace senzing::sdk::core {
@@ -371,7 +372,7 @@ void SzLogging::SetDefaultOutput(const SzLogOutput& output) {
                                                : SZ_LOG_OUTPUT_FILE;
             // -2: native could not open it (and logged an ERROR to the
             // previous output, which it keeps). The message names the path.
-            CheckLogStatus(SzLogging_setDefaultOutput(type, path.c_str()),
+            CheckLogStatus(SzLogging_setDefaultOutput(type, core::CString(path)),
                            "SzLogging_setDefaultOutput(" + path + ")");
             return;
         }

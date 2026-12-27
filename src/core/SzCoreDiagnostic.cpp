@@ -53,7 +53,7 @@ void SzCoreDiagnostic::PurgeRepository() {
     const SzSessionHandle session = env_.SessionHandle();
     const std::string repositoryId =
         RepositoryIdOf(TakeResult(SzDiagnostic_getRepositoryInfo(session)));
-    CheckReturnCode(SzDiagnostic_purgeRepository(session, repositoryId.c_str()));
+    CheckReturnCode(SzDiagnostic_purgeRepository(session, CString(repositoryId)));
 }
 
 std::string SzCoreDiagnostic::GetFeature(int64_t featureID) {

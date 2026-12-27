@@ -149,7 +149,7 @@ std::unique_ptr<SzConfig> SzCoreConfigManager::CreateConfig(
     env_.EnsureEnvironment();
     std::lock_guard<std::mutex> guard(monitor_);
     std::string configDef =
-        ExportAndClose(SzConfig_load(configDefinition.c_str()));
+        ExportAndClose(SzConfig_load(CString(configDefinition)));
     return std::make_unique<SzCoreConfig>(env_, std::move(configDef));
 }
 
@@ -165,7 +165,7 @@ int64_t SzCoreConfigManager::RegisterConfig(const std::string& configDefinition,
     const SzSessionHandle session = env_.SessionHandle();
     std::lock_guard<std::mutex> guard(monitor_);
     const SzInt64Result result = SzConfigManager_registerConfig(
-        session, configDefinition.c_str(), configComment.c_str());
+        session, CString(configDefinition), CString(configComment));
     CheckReturnCode(result.returnCode);
     return result.response;
 }

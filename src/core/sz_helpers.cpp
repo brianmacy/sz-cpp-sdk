@@ -28,6 +28,13 @@ void CheckReturnCode(int64_t returnCode) {
     ThrowSzException(errorCode, message);
 }
 
+const char* CString(const std::string& text) {
+    if (text.find('\0') != std::string::npos) {
+        throw SzBadInputException("A string argument contains a NUL character");
+    }
+    return text.c_str();
+}
+
 std::string TakeResult(SzStringResult result) {
     if (result.returnCode != 0) {
         SzHelper_free(result.response);
