@@ -248,11 +248,10 @@ inline std::string NormalizeLogName(std::string_view text) {
     if (name == "WARNING") {
         return SzLogLevel::Warn;
     }
-    const auto* match = std::find_if(
-        SzLogLevels.begin(), SzLogLevels.end(),
-        [&name](SzLogLevel level) { return name == ToString(level); });
-    if (match != SzLogLevels.end()) {
-        return *match;
+    for (const SzLogLevel level : SzLogLevels) {
+        if (name == ToString(level)) {
+            return level;
+        }
     }
     throw SzBadInputException("unknown log level \"" + std::string{text} +
                               "\"");
@@ -266,11 +265,10 @@ inline std::string NormalizeLogName(std::string_view text) {
     if (name == "JSON") {
         return SzLogFormat::Jsonl;
     }
-    const auto* match = std::find_if(
-        SzLogFormats.begin(), SzLogFormats.end(),
-        [&name](SzLogFormat format) { return name == ToString(format); });
-    if (match != SzLogFormats.end()) {
-        return *match;
+    for (const SzLogFormat format : SzLogFormats) {
+        if (name == ToString(format)) {
+            return format;
+        }
     }
     throw SzBadInputException("unknown log format \"" + std::string{text} +
                               "\"");

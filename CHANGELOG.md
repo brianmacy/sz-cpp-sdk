@@ -14,6 +14,8 @@ used `4.3.0` for the mirrored C# SDK API version instead.
 
 ### Fixed
 
+- **`SzLogging.hpp` did not compile with MSVC.** `ParseSzLogLevel` and
+  `ParseSzLogFormat` took a `std::array` iterator for a pointer.
 - **A string argument with an embedded NUL acted on another record.** The native
   API takes NUL-terminated strings, so `DeleteRecord("TEST", id)` with the ID
   `"R1\0x"` deleted record `R1`. Data source codes, record and config
